@@ -42,7 +42,7 @@ Add to your MCP client config (Claude Code, Cursor, Codex, Antigravity, etc.) �
 If your agent already has a shell tool, you don't even need MCP—pipe scripts directly into `forma`:
 
 ```bash
-# 1. Read the compact zero-shot language spec (~355 tokens)
+# 1. Read the compact zero-shot language spec (~420 tokens)
 forma spec
 
 # 2. Build, verify watertightness, export CAD/mesh, and render a 4-view preview in ~15 ms
@@ -93,6 +93,6 @@ forma spec --gbnf > forma_pipe.gbnf
 
 - **Cutting through-holes cleanly:** Make cutting cylinders slightly taller than the target plate (e.g., `cyl(0.5, 1.0)` for a `0.4` thick plate) to avoid grazing coplanar caps.
 - **Multi-hole patterns:** Pass `at=[(x1,y1,z1), (x2,y2,z2), ...]` in a single `| cut(...)` or `| add(...)` call—Forma automatically batches pairwise-disjoint booleans in one pass.
-- **Patterns and `--strict`:** `pattern_linear` / `pattern_radial` union copies that overlap or touch, so the result is one solid with the true `vol`. `union=false` keeps the copies as separate shells; `--strict` rejects it when they overlap or touch (a closed shell passes `WT=ok NM=0` on its own, but interpenetrating shells are not a valid solid). `--strict` also rejects zero-volume parts such as `box(0,1,1)`.
+- **Patterns and `--strict`:** `pattern_linear` / `pattern_radial` union copies that overlap or touch, so the result is one solid with the true `vol`. `union=false` keeps the copies as separate shells; `--strict` rejects it when they overlap or touch (a closed shell passes `WT=ok NM=0` on its own, but interpenetrating shells are not a valid solid). Copies that meet only along an edge or at a point cannot be merged by a union (a point contact is rejected by `--strict`, an edge contact comes out as two shells a hair apart), so keep them apart or overlap them. `--strict` also rejects zero-volume parts such as `box(0,1,1)`.
 - **Sharp revolved/mechanical subsurf:** Use `subsurf(1, crease=true)` if you want smooth curvature without shrinking sharp rims.
 - **Exporting for downstream tools:** Use `.glb` for web/Blender/Three.js (includes PBR materials + triplanar UVs), `.step` for SolidWorks/Fusion 360/FreeCAD, `.3mf`/`.stl` for 3D printing, `.svg` for dimensioned blueprints, and `.blend` via Blender bridge.

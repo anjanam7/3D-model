@@ -14,6 +14,7 @@ try {
   // 1. JS / WASM ESM Library API
   const specPipe = await getSpec();
   assert.ok(specPipe.includes("Forma-Pipe"), "specPipe contains Forma-Pipe");
+  assert.ok(specPipe.includes("pattern_linear") && specPipe.includes("union=false"), "specPipe names the pattern ops and their default");
   const gbnf = await getSpec({ gbnf: true });
   assert.ok(/root\s+::=/.test(gbnf), "gbnf contains root rule");
 

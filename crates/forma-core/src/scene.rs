@@ -50,9 +50,9 @@ fn strict_violation(inv: &MeshInvariants, mesh: &PolyMesh) -> Option<String> {
     if inv.components > 1 {
         if let Some(hit) = find_shell_overlap(mesh) {
             return Some(format!(
-                "shells overlap or touch (faces {} and {} of {} shells), so the part is not a valid solid: an overlap is counted twice in the volume, \
-                 and a downstream boolean or slicer rejects it. Merge overlapping shells with a union (add(), or union=true on pattern_linear/pattern_radial/mirror); \
-                 shells that meet only at an edge or a point cannot be merged, so move them apart or overlap them",
+                "shells overlap or touch, so the part is not a valid solid (faces {} and {} of {} shells). \
+                 If they overlap, the volume counts the overlap twice and a downstream boolean or slicer rejects it: union them (add(), or union=true on pattern_linear/pattern_radial/mirror). \
+                 If they only meet at an edge or a point, a union cannot merge them: move them apart or overlap them",
                 hit.face_a, hit.face_b, inv.components
             ));
         }
@@ -513,7 +513,7 @@ impl Scene {
                     ));
                 } else if inv.components > 1 && find_shell_overlap(mesh).is_some() {
                     warnings.push(format!(
-                        "part '{name}' has shells that overlap or touch: any overlap is counted twice in vol (union them or move them apart; --strict rejects this)"
+                        "part '{name}' has shells that overlap or touch: an overlap is counted twice in vol (union overlapping shells, move touching ones apart; --strict rejects this)"
                     ));
                 }
             }

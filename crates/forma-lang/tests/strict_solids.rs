@@ -178,6 +178,20 @@ fn strict_rejects_copies_that_meet_at_a_point_even_after_the_default_union() {
 }
 
 #[test]
+fn the_message_gives_each_case_its_own_fix() {
+    let err = eval("p = box(1,1,1) | pattern_linear(3, step=(0.5,0,0), union=false)", true).1.unwrap_err();
+    assert!(err.contains("If they overlap") && err.contains("union them"), "{err}");
+    assert!(err.contains("If they only meet at an edge or a point") && err.contains("move them apart"), "{err}");
+}
+
+#[test]
+fn the_spec_agents_read_names_the_pattern_ops_and_their_default() {
+    for needle in ["pattern_linear", "pattern_radial", "union=false", "strict"] {
+        assert!(forma_lang::SPEC_PIPE.contains(needle), "SPEC_PIPE lacks {needle}");
+    }
+}
+
+#[test]
 fn a_part_with_a_cavity_still_passes_strict() {
     let (scene, res) = eval("p = box(4,4,4) | cut(box(2,2,2))", true);
     res.unwrap();

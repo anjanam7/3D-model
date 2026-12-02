@@ -23,7 +23,7 @@ Forma rewrites headless Blender's 3D modeling, boolean, and studio-preview workf
 
 - **Declarative `Forma-Pipe` Language:** Chain primitives and ops cleanly (`box | bevel | shell | cut`) with semantic selectors (`vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `top`, `sides`)—zero fragile integer vertex indices.
 - **Fast, Watertight Pure-Rust Kernel:** Double-precision polyhedral B-rep, BVH-localized Möller-guarded booleans, automatic batch CSG for multi-hole patterns, zero-error Link-Condition coplanar mesh simplification, ring-preserving bevels, shell, crease-aware Catmull-Clark subsurf, `pipe`, `loft`, helical `thread`, `sweep`, `text3d`, and `pattern_linear`/`pattern_radial`.
-- **Strict Delivery Gate:** `--strict` (CLI) / `strict: true` (MCP, JS) rolls back any result that is not a valid solid: open or non-manifold, zero volume, or shells that overlap or touch. `pattern_linear` / `pattern_radial` union copies that overlap or touch into one solid (`union=false` keeps separate shells, which `--strict` rejects when they overlap).
+- **Strict Delivery Gate:** `--strict` (CLI) / `strict: true` (MCP, JS) rolls back any result that is not a valid solid: open or non-manifold, zero volume, or shells that overlap or touch. `pattern_linear` / `pattern_radial` union copies that overlap or touch into one solid (`union=false` keeps separate shells, which `--strict` rejects when they overlap). Copies that meet only along an edge or at a point cannot be merged, so keep them apart or overlap them.
 - **Spatial Constraints & Queries:** Relational placement (`| on(base)`, `| align(axis, min|center|max, val)`), exact 3D `clearance(a, b)`, 2D `section(part, z)` loop/area queries, and Euler genus (`g`) diagnostics.
 - **Zero-GPU Rendering & Blueprints:** Built-in 4-view (`Front / Right / Top / Iso`) studio PNG renderer with SSAO-lite + depth silhouettes + pure-Rust Deflate compression (`~20–75 KB` PNG in ~4 ms), plus dimensioned 1200×900 vector SVG technical blueprints (`forma draw`).
 - **Universal Import, Decimation & Export:** Pure-Rust `.glb`, `.obj`, and `.stl` importers (`load("item.glb")`), topology-preserving QEM mesh decimation (`| decimate(0.5)`), native `.glb` (PBR + triplanar UVs), ISO 10303-21 `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png`, and `.blend` (via optional Blender bridge).
@@ -86,7 +86,7 @@ Add Forma's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **789 `o2
 
 Or invoke directly from any shell-capable agent:
 ```bash
-forma spec                                       # ~355-token language reference
+forma spec                                       # ~420-token language reference
 forma eval --strict --out out.glb script.forma   # transactional eval + ~100-tok spatial diff
 forma render --out preview.png script.forma      # 4-view studio PNG (~4 ms, zero GPU)
 forma draw --out blueprint.svg script.forma      # dimensioned vector engineering blueprint

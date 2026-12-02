@@ -23,7 +23,7 @@
 # Build release binaries (~1.2 MB each)
 cargo build --release
 
-# Print the concise language spec (~355 tokens) or formal GBNF grammar
+# Print the concise language spec (~420 tokens) or formal GBNF grammar
 ./target/release/forma spec
 ./target/release/forma spec --gbnf
 
@@ -54,7 +54,7 @@ cargo build --release
   - `text3d("TEXT", size=0.5, depth=0.1)`
 - Pipeline Ops (`mesh | op(...)` or `op(mesh, ...)`):
   - Booleans: `add(b, at=)`, `cut(b, at=)`, `intersect(b)` (batch-accelerated when `at=[...]`)
-  - Modeling: `bevel(edges, w, segs=1)` (`vertical|top_rim|bottom_rim|outer_rim|sharp|all`), `shell(t, open_top=true)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)` (`top|bottom|sides`), `subsurf(levels=1, crease=false)`, `mirror(x|y|z)`, `pattern_linear(n, step, union=)`, `pattern_radial(n, union=)` (copies that overlap or touch are unioned unless `union=false`)
+  - Modeling: `bevel(edges, w, segs=1)` (`vertical|top_rim|bottom_rim|outer_rim|sharp|all`), `shell(t, open_top=true)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)` (`top|bottom|sides`), `subsurf(levels=1, crease=false)`, `mirror(x|y|z)`, `pattern_linear(n, step, union=)`, `pattern_radial(n, union=)` (rotates about the Z axis through the origin, so `move()` the shape off-axis first; copies that overlap or touch are unioned unless `union=false`; copies that meet only along an edge or at a point cannot be merged, so keep them apart or overlap them)
   - Placement: `move(x,y,z)`, `rot(rx,ry,rz)`, `scale(sx,sy,sz)`, `align(x|y|z, min|center|max, val)`, `on(base, gap=0)`, `align_z0(z)`
   - Materials: `mat(name, color=(r,g,b), metallic=0.1, roughness=0.5, faces=)`, `color(r,g,b)`
 - Spatial Queries (emitted in compact observation output):

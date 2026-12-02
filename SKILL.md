@@ -30,7 +30,7 @@ Exposed tools (4 tools, 789 `o200k` tokens total):
 ### Option B — CLI (single-shot Unix pipes)
 Use either the compiled native binary (`forma`) or the cross-platform npm CLI (`npx -y forma-3d`):
 ```bash
-forma spec                                       # Print ~355-token language reference
+forma spec                                       # Print ~420-token language reference
 forma spec --gbnf                                # Print GBNF grammar for constrained decoding
 forma eval --strict \
   --out part.glb \
@@ -82,7 +82,7 @@ EOF
   - `shell(t, open_top=true)` — hollow solid with wall thickness `t`.
   - `subsurf(levels=1, crease=false)` — Catmull-Clark subdivision (`crease=true` preserves sharp rims).
   - `extrude(faces, d)` | `inset(faces, amt, depth=0)` — face selectors: `top`, `bottom`, `sides`, `all`.
-  - `mirror(x|y|z)` | `pattern_linear(n, step=(dx,dy,dz), union=)` | `pattern_radial(n, union=)` (rotates about the Z axis through the origin, so `move()` the shape off-axis first; copies that overlap or touch are unioned into one solid unless `union=false`, which `--strict` rejects for overlapping copies) | `decimate(ratio=0.5, faces=)` (QEM LOD reduction preserving watertightness)
+  - `mirror(x|y|z)` | `pattern_linear(n, step=(dx,dy,dz), union=)` | `pattern_radial(n, union=)` (rotates about the Z axis through the origin, so `move()` the shape off-axis first; copies that overlap or touch are unioned into one solid unless `union=false`, which `--strict` rejects for overlapping copies; copies that meet only along an edge or at a point cannot be merged, so keep them apart or overlap them) | `decimate(ratio=0.5, faces=)` (QEM LOD reduction preserving watertightness)
 - **Transforms & Relational Placement:**
   - `move(x, y, z)` | `rot(rx, ry, rz)` (degrees) | `scale(sx, sy, sz)`
   - `on(base)` (rests cleanly on top of `base`) | `align(x|y|z, min|center|max, val)` | `align_z0(z)`
