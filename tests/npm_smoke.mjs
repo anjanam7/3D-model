@@ -47,6 +47,17 @@ section(flange, 0.0)
   assert.ok(s.inspect().text.includes("parts=2"));
   assert.ok(s.tx("rollback", "v1").includes("parts=1"));
   s.free();
+  // --strict refuses results that only look valid (issue #1): overlapping shells and zero volume
+  for (const [src, why] of [
+    ["p = box(1,1,1) | pattern_linear(3, step=(0.5,0,0), union=false)", "shells overlap or touch"],
+    ["p = cyl(1,0.2) | pattern_radial(6, union=false)", "shells overlap or touch"],
+    ["p = box(0,1,1)", "zero-volume"],
+  ]) {
+    await assert.rejects(evalPipe(src, { strict: true }), (e) => e.message.includes(why), `strict should refuse: ${src}`);
+  }
+  const merged = await evalPipe("p = box(1,1,1) | pattern_linear(3, step=(0.5,0,0))", { strict: true });
+  assert.equal(merged.ok, true, merged.text);
+  assert.ok(merged.text.includes("vol=2.000"), `overlapping copies are unioned by default: ${merged.text}`);
   console.log("PASS 1/4: JS/WASM ESM API (GLB/STEP/3MF/STL/OBJ/PNG/SVG + stateful tx)");
 
   // 2. CLI bin/forma.mjs
