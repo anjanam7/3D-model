@@ -5,6 +5,10 @@
 //! unioned) can pass them even when the shells cut through each other. Such a part is not a valid solid:
 //! its volume double-counts the overlap, and a boolean kernel or slicer downstream rejects it.
 //!
+//! A shell is a group of faces joined through shared edges, the same grouping as
+//! `MeshInvariants::components`. Faces that meet a different shell only at a shared vertex (a pinch
+//! point) therefore count as touching it.
+//!
 //! Disjoint shells and a cavity (an inner shell wholly inside an outer one) are legal and are not reported.
 //! A solid that sits wholly inside another one of the same orientation, with no surfaces in contact, is
 //! not detected: that needs a point-in-solid test, not a surface test.
@@ -56,27 +60,36 @@ struct Shell {
     bb: Aabb,
 }
 
-/// Split the faces into shells (vertex-connected face groups) and triangulate them.
+/// Split the faces into shells (groups of faces joined through shared edges) and triangulate them.
 fn collect_shells(mesh: &PolyMesh, scale: f64) -> Vec<Shell> {
-    let mut parent: Vec<u32> = (0..mesh.verts.len() as u32).collect();
-    for f in &mesh.faces {
-        if let Some(&first) = f.verts.first() {
-            for &v in &f.verts[1..] {
-                let ra = dsu_find(&mut parent, first as u32);
-                let rb = dsu_find(&mut parent, v as u32);
-                if ra != rb {
-                    parent[rb as usize] = ra;
-                }
+    let mut edges: Vec<(u64, u32)> = Vec::with_capacity(mesh.faces.len() * 4);
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let n = f.verts.len();
+        for i in 0..n {
+            let (a, b) = (f.verts[i], f.verts[(i + 1) % n]);
+            if a != b {
+                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                edges.push((((lo as u64) << 32) | hi as u64, fi as u32));
+            }
+        }
+    }
+    edges.sort_unstable_by_key(|e| e.0);
+    let mut parent: Vec<u32> = (0..mesh.faces.len() as u32).collect();
+    for pair in edges.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            let ra = dsu_find(&mut parent, pair[0].1);
+            let rb = dsu_find(&mut parent, pair[1].1);
+            if ra != rb {
+                parent[rb as usize] = ra;
             }
         }
     }
 
     let min_normal = 1e-12 * scale * scale;
-    let mut shell_of_root = vec![usize::MAX; mesh.verts.len()];
+    let mut shell_of_root = vec![usize::MAX; mesh.faces.len()];
     let mut shells: Vec<Shell> = Vec::new();
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let Some(&first) = f.verts.first() else { continue };
-        let root = dsu_find(&mut parent, first as u32) as usize;
+    for fi in 0..mesh.faces.len() {
+        let root = dsu_find(&mut parent, fi as u32) as usize;
         if shell_of_root[root] == usize::MAX {
             shell_of_root[root] = shells.len();
             shells.push(Shell { tris: Vec::new(), bb: Aabb::empty() });
@@ -278,6 +291,17 @@ mod tests {
         for at in [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]] {
             assert!(find_shell_overlap(&pair(at, 1.0)).is_some(), "at {at:?}");
         }
+    }
+
+    #[test]
+    fn shells_that_share_only_a_vertex_are_found() {
+        // Welded, two boxes meeting at a corner share one vertex index: a pinch point. Each is still a
+        // shell of its own, and they touch. (Boxes sharing an edge would share an edge index and show
+        // up as a non-manifold edge instead, which `MeshInvariants` already reports.)
+        let mut m = pair([1.0, 1.0, 1.0], 1.0);
+        m.weld_and_clean(1e-9);
+        assert_eq!(m.verts.len(), 15, "the boxes should share exactly one vertex");
+        assert!(find_shell_overlap(&m).is_some());
     }
 
     #[test]

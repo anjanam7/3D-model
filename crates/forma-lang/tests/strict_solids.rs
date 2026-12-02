@@ -59,6 +59,30 @@ fn strict_rejects_a_sheet_so_thin_it_has_no_volume_to_speak_of() {
 }
 
 #[test]
+fn strict_rejects_a_part_flattened_to_nothing_without_blaming_a_primitive() {
+    let (_, res) = eval("p = box(1,1,1) | scale(1,1,0)", true);
+    let err = res.unwrap_err();
+    assert!(err.contains("zero-volume") && err.contains("scale"), "{err}");
+}
+
+#[test]
+fn distant_and_elongated_solids_are_not_mistaken_for_zero_volume() {
+    // The volume floor looks at thickness (volume / surface area), not at the bounding box, so parts
+    // that are spread out or long and thin still pass.
+    for src in [
+        "p = box(1,1,1) | pattern_linear(2, step=(10000,0,0))",
+        "p = box(1,1,1) | pattern_linear(64, step=(1000,0,0))",
+        "p = box(1000,1,0.001)",
+        "p = box(100000,1,1)",
+        "p = tube([(0,0,0),(100,0,0)], r=0.001)",
+    ] {
+        let (scene, res) = eval(src, true);
+        res.unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert!(part(&scene, "p").volume > 0.0);
+    }
+}
+
+#[test]
 fn a_tiny_but_real_solid_still_passes_strict() {
     // The floor is relative to the part's own size, so small units are not mistaken for zero.
     for src in ["p = box(0.001,0.001,0.001)", "p = box(1,1,0.0001)", "p = box(0.000001,0.000001,0.000001)"] {
@@ -137,6 +161,20 @@ fn many_overlapping_copies_past_the_union_limit_say_what_to_do() {
     let (scene, res) = eval("p = box(1,1,1) | pattern_linear(40, step=(0.5,0,0), union=false)", false);
     res.unwrap();
     assert_eq!(part(&scene, "p").components, 40);
+}
+
+#[test]
+fn strict_rejects_copies_that_meet_at_a_point_even_after_the_default_union() {
+    // A union cannot merge solids that touch at one point: the result keeps a pinch vertex. Strict
+    // names the problem instead of passing it.
+    for src in [
+        "p = sphere(1) | pattern_linear(2, step=(2,0,0))",
+        "p = box(1,1,1) | pattern_linear(2, step=(1,1,1))",
+        "p = box(1,1,1) | pattern_linear(2, step=(1,1,1), union=true)",
+    ] {
+        let err = eval(src, true).1.unwrap_err();
+        assert!(err.contains("shells overlap or touch") && err.contains("edge or a point"), "{src}: {err}");
+    }
 }
 
 #[test]

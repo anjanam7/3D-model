@@ -190,12 +190,15 @@ impl MeshInvariants {
         }
     }
 
-    /// `true` when the enclosed volume is zero, or so small next to the bounding box that the part is a
-    /// flat sheet in practice (`volume <= 1e-9 * diagonal^3`, so the test does not depend on the unit).
-    /// A box with a zero side, or a mesh collapsed to a plane, is negligible.
-    pub fn has_negligible_volume(&self) -> bool {
+    /// `true` when `mesh` encloses no real volume: nothing at all, or a sheet so thin that its mean
+    /// thickness (`volume / surface area`) is at most `1e-9` of the bounding-box diagonal. A box with a
+    /// zero side, or a mesh flattened by `scale(1,1,0)`, is negligible. The test is relative to the part's
+    /// own size, so it does not depend on the unit, and it does not flag a long thin rod or copies spread
+    /// far apart, whose volume is small only next to their bounding box.
+    pub fn has_negligible_volume(&self, mesh: &PolyMesh) -> bool {
         let diag = Vec3::from_array(self.size).len();
-        !(self.volume > 1e-9 * diag * diag * diag)
+        let area: f64 = (0..mesh.faces.len()).map(|fi| mesh.face_area(fi)).sum();
+        !(self.volume > 1e-9 * area * diag)
     }
 
     pub fn is_valid_solid(&self) -> bool {

@@ -41,17 +41,18 @@ fn strict_violation(inv: &MeshInvariants, mesh: &PolyMesh) -> Option<String> {
             inv.watertight, inv.non_manifold_edges, inv.boundary_edges
         ));
     }
-    if inv.has_negligible_volume() {
+    if inv.has_negligible_volume(mesh) {
         return Some(format!(
-            "zero-volume result (vol={:.3e}, size=[{:.3},{:.3},{:.3}]); a primitive with a zero dimension is not a solid",
+            "zero-volume result (vol={:.3e}, size=[{:.3},{:.3},{:.3}]); the part is empty or flat, so check for a dimension or a scale of 0",
             inv.volume, inv.size[0], inv.size[1], inv.size[2]
         ));
     }
     if inv.components > 1 {
         if let Some(hit) = find_shell_overlap(mesh) {
             return Some(format!(
-                "shells overlap or touch (faces {} and {} of {} shells), so the part is not a valid solid and its volume counts the overlap twice; \
-                 merge the shells with a union (add(), or union=true on pattern_linear/pattern_radial/mirror)",
+                "shells overlap or touch (faces {} and {} of {} shells), so the part is not a valid solid: an overlap is counted twice in the volume, \
+                 and a downstream boolean or slicer rejects it. Merge overlapping shells with a union (add(), or union=true on pattern_linear/pattern_radial/mirror); \
+                 shells that meet only at an edge or a point cannot be merged, so move them apart or overlap them",
                 hit.face_a, hit.face_b, inv.components
             ));
         }
@@ -505,14 +506,14 @@ impl Scene {
                 warnings.push(format!("part '{name}' has {} micro-sliver faces", inv.degenerate_faces));
             }
             if inv.watertight {
-                if inv.has_negligible_volume() {
+                if inv.has_negligible_volume(mesh) {
                     warnings.push(format!(
-                        "part '{name}' has ~zero volume (vol={:.3e}); check for a zero dimension",
+                        "part '{name}' has ~zero volume (vol={:.3e}); check for a dimension or a scale of 0",
                         inv.volume
                     ));
                 } else if inv.components > 1 && find_shell_overlap(mesh).is_some() {
                     warnings.push(format!(
-                        "part '{name}' has shells that overlap or touch: vol counts the overlap twice (union them; --strict rejects this)"
+                        "part '{name}' has shells that overlap or touch: any overlap is counted twice in vol (union them or move them apart; --strict rejects this)"
                     ));
                 }
             }
