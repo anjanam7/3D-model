@@ -52,10 +52,20 @@ fn strict_rejects_zero_volume_primitives() {
 }
 
 #[test]
+fn strict_rejects_a_sheet_so_thin_it_has_no_volume_to_speak_of() {
+    // 1e-12 thick: the volume is below 1e-9 of the bounding box diagonal cubed.
+    let (_, res) = eval("p = box(1,1,0.000000000001)", true);
+    assert!(res.unwrap_err().contains("zero-volume"));
+}
+
+#[test]
 fn a_tiny_but_real_solid_still_passes_strict() {
-    let (scene, res) = eval("p = box(0.001,0.001,0.001)", true);
-    res.unwrap();
-    assert!(part(&scene, "p").volume > 0.0);
+    // The floor is relative to the part's own size, so small units are not mistaken for zero.
+    for src in ["p = box(0.001,0.001,0.001)", "p = box(1,1,0.0001)", "p = box(0.000001,0.000001,0.000001)"] {
+        let (scene, res) = eval(src, true);
+        res.unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert!(part(&scene, "p").volume > 0.0);
+    }
 }
 
 #[test]
@@ -98,13 +108,36 @@ fn pattern_default_keeps_separated_copies_as_separate_shells() {
 }
 
 #[test]
-fn explicit_union_flag_is_obeyed() {
-    let (scene, res) = eval("p = box(1,1,1) | pattern_linear(3, step=(2,0,0), union=true)", true);
+fn explicit_union_true_is_obeyed_even_when_the_copies_are_apart() {
+    // Disjoint copies give the same mesh either way. The union path has a lower copy limit (32, against
+    // 64), so a count of 40 shows which path ran: a union by default would not be asked for it.
+    let (scene, res) = eval("p = box(1,1,1) | pattern_linear(40, step=(2,0,0))", true);
     res.unwrap();
-    assert_eq!(part(&scene, "p").components, 3, "disjoint copies stay three shells even when unioned");
-    let (scene, res) = eval("p = box(1,1,1) | pattern_linear(3, step=(0.5,0,0), true)", true);
+    assert_eq!(part(&scene, "p").components, 40);
+    for src in [
+        "p = box(1,1,1) | pattern_linear(40, step=(2,0,0), union=true)",
+        "p = box(1,1,1) | pattern_linear(40, (2,0,0), true)",
+        "p = cyl(0.05,0.1) | move(1,0,0) | pattern_radial(40, union=true)",
+        "p = cyl(0.05,0.1) | move(1,0,0) | pattern_radial(40, true)",
+    ] {
+        let err = eval(src, true).1.unwrap_err();
+        assert!(err.contains("limit (32)"), "{src}: {err}");
+    }
+    let (scene, res) = eval("p = cyl(0.05,0.1) | move(1,0,0) | pattern_radial(40)", true);
     res.unwrap();
-    assert_volume(&part(&scene, "p"), 2.0);
+    assert_eq!(part(&scene, "p").components, 40);
+}
+
+#[test]
+fn a_source_that_already_overlaps_itself_is_not_unioned_by_the_default() {
+    // A union cannot repair overlap that was there before the pattern, so the default leaves the
+    // copies alone: two shells that overlap, repeated far apart, stay four shells and four volumes.
+    let src = "p = box(1,1,1) | pattern_linear(2, step=(0.5,0,0), union=false) | pattern_linear(2, step=(10,0,0))";
+    let (scene, res) = eval(src, false);
+    res.unwrap();
+    let inv = part(&scene, "p");
+    assert_eq!(inv.components, 4);
+    assert_volume(&inv, 4.0);
 }
 
 #[test]

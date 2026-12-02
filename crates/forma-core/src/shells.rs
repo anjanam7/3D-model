@@ -286,6 +286,11 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_of_float_noise_counts_as_touching() {
+        assert!(find_shell_overlap(&pair([1.0 + 1e-12, 0.0, 0.0], 1.0)).is_some());
+    }
+
+    #[test]
     fn crossing_beams_without_a_shared_corner_are_found() {
         let mut m = primitives::make_box(4.0, 0.2, 0.2, 1);
         m.append_mesh(&primitives::make_box(0.2, 4.0, 0.2, 2));
@@ -343,14 +348,24 @@ mod tests {
         let overlapping = tri([[0.2, 0.2, 0.0], [1.2, 0.2, 0.0], [0.2, 1.2, 0.0]]);
         let apart = tri([[2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0]]);
         let vertex_only = tri([[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, -1.0, 0.0]]);
+        // Each of these is separated only along one triangle's own direction, so every axis family
+        // has to be tested for both triangles:
+        // - coplanar, past the hypotenuse of a large triangle (its edge normal is the only separator)
+        let big = tri([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]]);
+        let past_hypotenuse = tri([[3.0, 3.0, 0.0], [5.0, 3.0, 0.0], [3.0, 5.0, 0.0]]);
+        // - tilted, entirely above the base's plane and over its interior (the base's normal separates)
+        let hovering = tri([[0.2, 0.2, 1.0], [0.4, 0.2, 2.0], [0.2, 0.4, 3.0]]);
         let eps = 1e-9;
         assert!(triangles_meet(&base, &piercing, eps));
         assert!(!triangles_meet(&base, &above, eps));
         assert!(triangles_meet(&base, &overlapping, eps));
         assert!(!triangles_meet(&base, &apart, eps));
         assert!(triangles_meet(&base, &vertex_only, eps));
-        for t in [&piercing, &above, &overlapping, &apart, &vertex_only] {
+        assert!(!triangles_meet(&big, &past_hypotenuse, eps));
+        assert!(!triangles_meet(&base, &hovering, eps));
+        for t in [&piercing, &above, &overlapping, &apart, &vertex_only, &hovering] {
             assert_eq!(triangles_meet(&base, t, eps), triangles_meet(t, &base, eps));
         }
+        assert_eq!(triangles_meet(&big, &past_hypotenuse, eps), triangles_meet(&past_hypotenuse, &big, eps));
     }
 }
