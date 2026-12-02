@@ -53,6 +53,21 @@ cargo build --release
 ./target/release/forma eval --strict --out flange.glb --render flange.png --draw flange.svg script.forma
 ```
 
+### Export multiple detail levels
+
+The native `forma-lod` command evaluates one recipe at each supplied segment count. Use `lod_segments` for details that should simplify with distance.
+
+```bash
+cat > rim.forma <<'EOF'
+rim = pipe(0.28, 0.25, 0.018, segs=lod_segments)
+  | mat("steel", color=(0.1,0.2,0.3))
+  | mat("brass", color=(0.8,0.4,0.1), faces=top)
+EOF
+./target/release/forma-lod rim.forma rim rim.glb 24 16 8
+```
+
+The Y-up GLB contains one scene per level with named materials. Viewers open `LOD0` by default. Applications can select `LOD1` and `LOD2` at a distance. The command reports triangle counts and writes the file after all levels pass validation.
+
 <p align="center">
   <img src="assets/readme_quad_views.png" alt="Built-In Pure-Rust 4-View Studio Renders" width="100%" />
 </p>
