@@ -357,6 +357,20 @@ mod tests {
         assert!(hit.face_a < 6 && hit.face_b >= 6 || hit.face_b < 6 && hit.face_a >= 6, "{hit:?}");
     }
 
+    #[test]
+    fn faces_with_no_area_never_make_a_clear_pair_overlap() {
+        // Two zero-area faces (collinear points) that lie in one plane without meeting: with no normal
+        // to test against, a separating axis cannot be found, so they would be reported as touching
+        // if they were compared at all.
+        let mut m = PolyMesh::new();
+        for p in [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0], [0.45, 1.55, 0.0], [0.9, 1.1, 0.0]] {
+            m.add_vert(Vec3::from_array(p));
+        }
+        m.add_face(vec![0, 1, 2], 1, None);
+        m.add_face(vec![3, 4, 5], 1, None);
+        assert_eq!(find_shell_overlap(&m), None);
+    }
+
     fn tri(p: [[f64; 3]; 3]) -> [Vec3; 3] {
         [Vec3::from_array(p[0]), Vec3::from_array(p[1]), Vec3::from_array(p[2])]
     }
@@ -379,7 +393,12 @@ mod tests {
         let past_hypotenuse = tri([[2.3, 2.0, 0.0], [3.3, 2.6, 0.0], [2.4, 2.9, 0.0]]);
         // - tilted, entirely above the base's plane and over its interior (the base's normal separates)
         let hovering = tri([[0.2, 0.2, 1.0], [0.4, 0.2, 2.0], [0.2, 0.4, 3.0]]);
+        // - skew, in general position: only an edge of one crossed with an edge of the other separates them
+        let skew_a = tri([[1.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 1.0, 2.0]]);
+        let skew_b = tri([[3.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
         let eps = 1e-9;
+        assert!(!triangles_meet(&skew_a, &skew_b, eps));
+        assert!(!triangles_meet(&skew_b, &skew_a, eps));
         assert!(triangles_meet(&base, &piercing, eps));
         assert!(!triangles_meet(&base, &above, eps));
         assert!(triangles_meet(&base, &overlapping, eps));
