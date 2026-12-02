@@ -129,18 +129,6 @@ fn explicit_union_true_is_obeyed_even_when_the_copies_are_apart() {
 }
 
 #[test]
-fn a_source_that_already_overlaps_itself_is_not_unioned_by_the_default() {
-    // A union cannot repair overlap that was there before the pattern, so the default leaves the
-    // copies alone: two shells that overlap, repeated far apart, stay four shells and four volumes.
-    let src = "p = box(1,1,1) | pattern_linear(2, step=(0.5,0,0), union=false) | pattern_linear(2, step=(10,0,0))";
-    let (scene, res) = eval(src, false);
-    res.unwrap();
-    let inv = part(&scene, "p");
-    assert_eq!(inv.components, 4);
-    assert_volume(&inv, 4.0);
-}
-
-#[test]
 fn many_overlapping_copies_past_the_union_limit_say_what_to_do() {
     let (_, res) = eval("p = box(1,1,1) | pattern_linear(40, step=(0.5,0,0))", false);
     let err = res.unwrap_err();

@@ -982,7 +982,7 @@ pub fn array_linear(
 /// overlap or touch, in which case union them so the result is one valid solid.
 pub fn array_linear_auto(mesh: &PolyMesh, count: usize, step: Vec3, op_id: u32) -> Result<PolyMesh, String> {
     let separate = array_linear(mesh, count, step, false, op_id)?;
-    if copies_need_union(mesh, &separate) {
+    if crate::shells::find_shell_overlap(&separate).is_some() {
         return array_linear(mesh, count, step, true, op_id).map_err(auto_union_error);
     }
     Ok(separate)
@@ -991,15 +991,10 @@ pub fn array_linear_auto(mesh: &PolyMesh, count: usize, step: Vec3, op_id: u32) 
 /// `array_radial` when the caller did not choose: see [`array_linear_auto`].
 pub fn array_radial_auto(mesh: &PolyMesh, count: usize, op_id: u32) -> Result<PolyMesh, String> {
     let separate = array_radial(mesh, count, false, op_id)?;
-    if copies_need_union(mesh, &separate) {
+    if crate::shells::find_shell_overlap(&separate).is_some() {
         return array_radial(mesh, count, true, op_id).map_err(auto_union_error);
     }
     Ok(separate)
-}
-
-/// The copies meet each other (and the source did not already overlap itself, which a union cannot fix).
-fn copies_need_union(source: &PolyMesh, copies: &PolyMesh) -> bool {
-    crate::shells::find_shell_overlap(copies).is_some() && crate::shells::find_shell_overlap(source).is_none()
 }
 
 fn auto_union_error(e: String) -> String {
