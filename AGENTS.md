@@ -93,5 +93,6 @@ forma spec --gbnf > forma_pipe.gbnf
 
 - **Cutting through-holes cleanly:** Make cutting cylinders slightly taller than the target plate (e.g., `cyl(0.5, 1.0)` for a `0.4` thick plate) to avoid grazing coplanar caps.
 - **Multi-hole patterns:** Pass `at=[(x1,y1,z1), (x2,y2,z2), ...]` in a single `| cut(...)` or `| add(...)` call—Forma automatically batches pairwise-disjoint booleans in one pass.
+- **Patterns and `--strict`:** `pattern_linear` / `pattern_radial` union copies that overlap or touch, so the result is one solid with the true `vol`. `union=false` keeps the copies as separate shells; `--strict` rejects it when they overlap or touch (a closed shell passes `WT=ok NM=0` on its own, but interpenetrating shells are not a valid solid). `--strict` also rejects zero-volume parts such as `box(0,1,1)`.
 - **Sharp revolved/mechanical subsurf:** Use `subsurf(1, crease=true)` if you want smooth curvature without shrinking sharp rims.
 - **Exporting for downstream tools:** Use `.glb` for web/Blender/Three.js (includes PBR materials + triplanar UVs), `.step` for SolidWorks/Fusion 360/FreeCAD, `.3mf`/`.stl` for 3D printing, `.svg` for dimensioned blueprints, and `.blend` via Blender bridge.

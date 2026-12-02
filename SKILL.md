@@ -22,7 +22,7 @@ Connect `forma-mcp` (native binary) or `npx -y forma-3d-mcp` (zero-install WASM 
 }
 ```
 Exposed tools (4 tools, 789 `o200k` tokens total):
-- `eval` — Run transactional `Forma-Pipe` code (`strict: true` auto-rolls back any non-manifold result) and return a ~100-token spatial diff (`WT`, `NM`, `g`, `vol`, `bbox`, `size`, tags).
+- `eval` — Run transactional `Forma-Pipe` code (`strict: true` auto-rolls back any non-manifold, zero-volume or self-overlapping result) and return a ~100-token spatial diff (`WT`, `NM`, `g`, `vol`, `bbox`, `size`, tags).
 - `inspect` — Read current scene invariants and bounding boxes without mutating state.
 - `tx` — Instant copy-on-write state control: `checkpoint`, `rollback`, `undo`, `reset`.
 - `export` — Export to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png` (4-view studio), or `.blend` (via optional Blender bridge).
@@ -82,7 +82,7 @@ EOF
   - `shell(t, open_top=true)` — hollow solid with wall thickness `t`.
   - `subsurf(levels=1, crease=false)` — Catmull-Clark subdivision (`crease=true` preserves sharp rims).
   - `extrude(faces, d)` | `inset(faces, amt, depth=0)` — face selectors: `top`, `bottom`, `sides`, `all`.
-  - `mirror(x|y|z)` | `pattern_linear(n, step=(dx,dy,dz))` | `pattern_radial(n, r=)` | `decimate(ratio=0.5, faces=)` (QEM LOD reduction preserving watertightness)
+  - `mirror(x|y|z)` | `pattern_linear(n, step=(dx,dy,dz), union=)` | `pattern_radial(n, union=)` (rotates about the Z axis through the origin, so `move()` the shape off-axis first; copies that overlap or touch are unioned into one solid unless `union=false`, which `--strict` rejects for overlapping copies) | `decimate(ratio=0.5, faces=)` (QEM LOD reduction preserving watertightness)
 - **Transforms & Relational Placement:**
   - `move(x, y, z)` | `rot(rx, ry, rz)` (degrees) | `scale(sx, sy, sz)`
   - `on(base)` (rests cleanly on top of `base`) | `align(x|y|z, min|center|max, val)` | `align_z0(z)`
@@ -136,4 +136,4 @@ mug = body | add(handle)
 - **Overlapping joins:** When joining two solids with `add()` (like a bolt head + thread or mug body + handle), overlap them slightly (`0.02` units) rather than kissing at an exact zero-thickness plane.
 - **Bevel order:** Apply `bevel(vertical, w)` *before* `shell(t)` when hollowing an enclosure so inner and outer walls stay clean and uniform.
 - **Batch multi-hole cuts:** Pass a coordinate list `cut(cyl(r, h), at=[(x1,y1,0), ...])` instead of chaining separate `cut()` calls — it is faster and produces cleaner topology.
-- **Strict verification:** Never deliver a mesh that fails `--strict` (`WT=ok NM=0`). If a boolean fails, adjust cutter clearance/overlap or roll back with `tx(action="undo")`.
+- **Strict verification:** Never deliver a mesh that fails `--strict` (`WT=ok NM=0`, positive volume, no shells that cross or touch). If a boolean fails, adjust cutter clearance/overlap or roll back with `tx(action="undo")`.

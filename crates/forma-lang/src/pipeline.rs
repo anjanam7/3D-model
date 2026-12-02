@@ -1066,13 +1066,23 @@ impl<'a> Parser<'a> {
             "pattern_linear" | "array" => {
                 let cnt = kw.get("count").or_else(|| kw.get("n")).or_else(|| pos.first()).ok_or(format!("{ctx}: missing count"))?.as_num(&ctx)? as usize;
                 let step = kw.get("step").or_else(|| pos.get(1)).ok_or(format!("{ctx}: missing step (dx,dy,dz)"))?.as_vec3(&ctx)?;
-                let u = kw.get("union").or_else(|| pos.get(2)).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
-                forma_core::ops::array_linear(&mesh, cnt, step, u, op_id).map_err(|e| format!("{ctx}: {e}"))
+                // `union` unset: union the copies only when they overlap or touch.
+                let u = kw.get("union").or_else(|| pos.get(2)).map(|v| v.as_bool(&ctx)).transpose()?;
+                match u {
+                    Some(u) => forma_core::ops::array_linear(&mesh, cnt, step, u, op_id),
+                    None => forma_core::ops::array_linear_auto(&mesh, cnt, step, op_id),
+                }
+                .map_err(|e| format!("{ctx}: {e}"))
             }
             "pattern_radial" | "radial" => {
                 let cnt = kw.get("count").or_else(|| kw.get("n")).or_else(|| pos.first()).ok_or(format!("{ctx}: missing count"))?.as_num(&ctx)? as usize;
-                let u = kw.get("union").or_else(|| pos.get(1)).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
-                forma_core::ops::array_radial(&mesh, cnt, u, op_id).map_err(|e| format!("{ctx}: {e}"))
+                // `union` unset: union the copies only when they overlap or touch.
+                let u = kw.get("union").or_else(|| pos.get(1)).map(|v| v.as_bool(&ctx)).transpose()?;
+                match u {
+                    Some(u) => forma_core::ops::array_radial(&mesh, cnt, u, op_id),
+                    None => forma_core::ops::array_radial_auto(&mesh, cnt, op_id),
+                }
+                .map_err(|e| format!("{ctx}: {e}"))
             }
             "decimate" | "lod" => {
                 let ratio = kw.get("ratio").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.5);

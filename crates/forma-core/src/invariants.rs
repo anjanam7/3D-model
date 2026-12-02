@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[inline]
-fn dsu_find(parent: &mut [u32], mut x: u32) -> u32 {
+pub(crate) fn dsu_find(parent: &mut [u32], mut x: u32) -> u32 {
     while parent[x as usize] != x {
         let gp = parent[parent[x as usize] as usize];
         parent[x as usize] = gp;
@@ -188,6 +188,14 @@ impl MeshInvariants {
             size: sz,
             tags: mesh.tag_histogram(),
         }
+    }
+
+    /// `true` when the enclosed volume is zero, or so small next to the bounding box that the part is a
+    /// flat sheet in practice (`volume <= 1e-9 * diagonal^3`, so the test does not depend on the unit).
+    /// A box with a zero side, or a mesh collapsed to a plane, is negligible.
+    pub fn has_negligible_volume(&self) -> bool {
+        let diag = Vec3::from_array(self.size).len();
+        !(self.volume > 1e-9 * diag * diag * diag)
     }
 
     pub fn is_valid_solid(&self) -> bool {

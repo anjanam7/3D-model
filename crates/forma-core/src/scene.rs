@@ -9,6 +9,7 @@ use crate::mesh::PolyMesh;
 use crate::ops;
 use crate::primitives;
 use crate::selector::{EdgeSelector, FaceSelector};
+use crate::shells::find_shell_overlap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +30,33 @@ pub enum SceneError {
     OpFailed(String),
     #[error("invariant violation on '{part}': {reason} (auto-rolled back)")]
     InvariantViolation { part: String, reason: String },
+}
+
+/// Why `mesh` is not a valid solid under strict mode, or `None` when it is one: closed and manifold,
+/// with a volume that is not negligible and shells that stand clear of each other.
+fn strict_violation(inv: &MeshInvariants, mesh: &PolyMesh) -> Option<String> {
+    if !inv.watertight || inv.non_manifold_edges > 0 {
+        return Some(format!(
+            "non-manifold result (WT={}, NM={}, B={})",
+            inv.watertight, inv.non_manifold_edges, inv.boundary_edges
+        ));
+    }
+    if inv.has_negligible_volume() {
+        return Some(format!(
+            "zero-volume result (vol={:.3e}, size=[{:.3},{:.3},{:.3}]); a primitive with a zero dimension is not a solid",
+            inv.volume, inv.size[0], inv.size[1], inv.size[2]
+        ));
+    }
+    if inv.components > 1 {
+        if let Some(hit) = find_shell_overlap(mesh) {
+            return Some(format!(
+                "shells overlap or touch (faces {} and {} of {} shells), so the part is not a valid solid and its volume counts the overlap twice; \
+                 merge the shells with a union (add(), or union=true on pattern_linear/pattern_radial/mirror)",
+                hit.face_a, hit.face_b, inv.components
+            ));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -228,14 +256,10 @@ impl Scene {
         }
         mesh.ensure_outward_winding();
         let inv = MeshInvariants::compute(&mesh);
-        if self.strict_manifold && (!inv.watertight || inv.non_manifold_edges > 0) {
-            return Err(SceneError::InvariantViolation {
-                part: name,
-                reason: format!(
-                    "non-manifold result (WT={}, NM={}, B={})",
-                    inv.watertight, inv.non_manifold_edges, inv.boundary_edges
-                ),
-            });
+        if self.strict_manifold {
+            if let Some(reason) = strict_violation(&inv, &mesh) {
+                return Err(SceneError::InvariantViolation { part: name, reason });
+            }
         }
         self.last_modified = Some(name.clone());
         self.parts.insert(name, Arc::new(mesh));
@@ -479,6 +503,18 @@ impl Scene {
             }
             if inv.degenerate_faces > 0 {
                 warnings.push(format!("part '{name}' has {} micro-sliver faces", inv.degenerate_faces));
+            }
+            if inv.watertight {
+                if inv.has_negligible_volume() {
+                    warnings.push(format!(
+                        "part '{name}' has ~zero volume (vol={:.3e}); check for a zero dimension",
+                        inv.volume
+                    ));
+                } else if inv.components > 1 && find_shell_overlap(mesh).is_some() {
+                    warnings.push(format!(
+                        "part '{name}' has shells that overlap or touch: vol counts the overlap twice (union them; --strict rejects this)"
+                    ));
+                }
             }
             lines.push(inv.summary_line(name));
             invs.insert(name.clone(), inv);
