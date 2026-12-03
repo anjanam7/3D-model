@@ -296,6 +296,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "section" => &["part", "z"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
         "undo" => &[],
+        "units" | "unit" => &["name", "unit"],
         "box" => &["sx", "x", "w", "width", "sy", "y", "d", "depth", "sz", "z", "h", "height", "rot", "rotate", "at", "center", "z0"],
         "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "rot", "rotate", "at", "center", "z0"],
         "cone" | "frustum" => &["r0", "r_bot", "r_bottom", "r1", "r_top", "h", "height", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
@@ -694,6 +695,11 @@ impl<'a> Parser<'a> {
             "rollback" => {
                 let tag = pos.first().or_else(|| kw.get("name")).or_else(|| kw.get("tag")).ok_or(format!("{ctx}: missing tag"))?.as_str(&ctx)?;
                 self.scene.rollback(tag).map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(Val::Bool(true));
+            }
+            "units" | "unit" => {
+                let name = pos.first().or_else(|| kw.get("unit")).or_else(|| kw.get("name")).ok_or(format!("{ctx}: missing unit name (m, cm, mm, um, in, ft)"))?.as_str(&ctx)?;
+                self.scene.unit = forma_core::Unit::parse(name).map_err(|e| format!("{ctx}: {e}"))?;
                 return Ok(Val::Bool(true));
             }
             "undo" => {
