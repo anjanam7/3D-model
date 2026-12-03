@@ -187,6 +187,20 @@ fn main() {
             }
         };
 
+        let valid_request = req.is_object()
+            && req.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+            && req.get("method").and_then(Value::as_str).is_some()
+            && req.get("id").is_none_or(|id| id.is_null() || id.is_string() || id.is_number());
+        if !valid_request {
+            let response = json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32600, "message": "invalid request" }
+            });
+            let _ = writeln!(out, "{response}");
+            let _ = out.flush();
+            continue;
+        }
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
 

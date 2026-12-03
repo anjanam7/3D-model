@@ -152,6 +152,13 @@ async function runServer() {
       continue;
     }
 
+    const validId = req?.id === undefined || req.id === null ||
+      typeof req.id === "string" || typeof req.id === "number";
+    if (req === null || typeof req !== "object" || Array.isArray(req) ||
+        req.jsonrpc !== "2.0" || typeof req.method !== "string" || !validId) {
+      send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "invalid request" } });
+      continue;
+    }
     if (req.id === undefined) continue;
     const { id, method } = req;
 

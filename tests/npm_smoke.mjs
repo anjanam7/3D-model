@@ -112,6 +112,7 @@ section(flange, 0.0)
     child.stdin.end();
   });
 
+  await import("./mcp_request_validation.mjs");
   assert.equal(mcpResponses.length, 8);
   assert.equal(mcpResponses[1].result.tools.length, 4);
   assert.equal(mcpResponses[2].result.isError, false);
