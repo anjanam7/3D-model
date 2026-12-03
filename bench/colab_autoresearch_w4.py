@@ -82,8 +82,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 ROOT = Path(__file__).resolve().parent.parent
-FORMA_BIN = ROOT / "target" / "release" / "forma"
-FORMA_MCP_BIN = ROOT / "target" / "release" / "forma-mcp"
+TARGET_DIR = Path(os.environ.get("CARGO_TARGET_DIR") or (ROOT / "target"))
+FORMA_BIN = TARGET_DIR / "release" / "forma"
+FORMA_MCP_BIN = TARGET_DIR / "release" / "forma-mcp"
 DEFAULT_LOG_PATH = ROOT / "bench" / "results" / "w4_autoresearch_log.jsonl"
 DEFAULT_PATCHES_DIR = ROOT / "bench" / "results" / "w4_patches"
 
@@ -127,7 +128,7 @@ def cargo_env() -> Dict[str, str]:
     return env
 
 
-def get_openrouter_key() -> Optional[str]:
+def get_openrouter_key(drive_dir: Optional[Path] = None) -> Optional[str]:
     key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if key:
         return key
@@ -139,6 +140,19 @@ def get_openrouter_key() -> Optional[str]:
             return key
     except Exception:
         pass
+    # Private Google Drive key file fallback (never stored in git)
+    candidates: List[Path] = []
+    if drive_dir:
+        candidates.extend([drive_dir / ".openrouter_key", drive_dir.parent / ".openrouter_key"])
+    candidates.append(Path("/content/drive/MyDrive/forma_w4_autoresearch/.openrouter_key"))
+    for p in candidates:
+        try:
+            if p.exists():
+                k = p.read_text().strip()
+                if k:
+                    return k
+        except Exception:
+            pass
     return None
 
 
@@ -2473,8 +2487,6 @@ def main() -> None:
     t0_all = time.perf_counter()
     deadline = float("inf") if args.max_minutes <= 0 else (t0_all + args.max_minutes * 60.0)
     rng = random.Random(args.seed)
-    api_key = get_openrouter_key()
-
     if args.out_dir:
         out_dir = Path(args.out_dir)
     elif Path("/content").exists():
@@ -2483,6 +2495,7 @@ def main() -> None:
         out_dir = ROOT / "bench" / "results" / "w4_out"
 
     drive_dir = Path(args.drive_dir) if args.drive_dir else None
+    api_key = get_openrouter_key(drive_dir)
 
     ckpt = CheckpointManager(
         out_dir=out_dir,
