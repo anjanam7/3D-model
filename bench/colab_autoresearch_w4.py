@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
-Forma Wave 4 Long-Plateau Multi-Track Autoresearch Engine (Google Colab & Local).
+Forma Wave 4 Marathon Long-Plateau Multi-Track Autoresearch Engine (Google Colab & Local).
 
-Designed for long unattended runs (`--max-minutes 360`, plateau patience 20-30,
-incremental JSONL checkpointing, `--resume` across Colab disconnects, Google Drive
-mirroring via `--drive-dir`, and automatic transactional rollback on any gate failure).
+Designed for very long unattended marathon runs (`--max-minutes 1440` or `0` for unlimited,
+long plateau patience 50-60, high round caps 300-500, round-robin track interleaving so all
+3 tracks advance together, incremental JSONL checkpointing, `--resume` across Colab disconnects,
+Google Drive mirroring via `--drive-dir`, and automatic transactional rollback on any gate failure).
 
-Orchestrates 3 tracks sequentially (or individually via `--tracks 1,2,3`):
+Orchestrates 3 tracks in round-robin slices (default `--schedule round-robin --slice-rounds 10`)
+or sequentially (`--schedule sequential`), or individually via `--tracks 1,2,3`:
 
-  Track 1 — Kernel Speed & Multi-Part Session Autoresearch (`--t1-plateau 25 --t1-max-rounds 120`)
+  Track 1 — Kernel Speed & Multi-Part Session Autoresearch (`--t1-plateau 60 --t1-max-rounds 500`)
     - Benchmarks BOTH `cargo run --release -p forma-core --example perf_bench`
       (`TOTAL SUITE SCORE` ms) AND a stateful 10-part assembly session
       (`forma eval --strict --scene --out ... --render ...`) measuring eval +
@@ -23,7 +25,7 @@ Orchestrates 3 tracks sequentially (or individually via `--tracks 1,2,3`):
     - Strictly keeps ONLY verified speedups (>= 1.5% faster, confirmed on repeat run,
       0 invariant regressions, byte-identical GLB/PNG replay).
 
-  Track 2 — Adversarial Geometry Soundness & Fuzz Autoresearch (`--t2-plateau 25 --t2-max-rounds 120`)
+  Track 2 — Adversarial Geometry Soundness & Fuzz Autoresearch (`--t2-plateau 60 --t2-max-rounds 500`)
     - Runs an evolutionary adversarial geometry stress suite via `forma eval --strict`:
       1. Balanced ±45 deg diagonal fins
       2. 3+ radial fin arrays
@@ -33,11 +35,12 @@ Orchestrates 3 tracks sequentially (or individually via `--tracks 1,2,3`):
       6. High-chart UV unwraps (`unwrap` with strict `inv == 0` & non-overlap check)
     - Tracks `failures`, `unverified_count`, `panics`, and `p99_ms`.
     - CEGAR-style counterexample bank: delta-minimizes every failing script and logs it
-      to `counterexamples/`. When `OPENROUTER_API_KEY` is set, proposes targeted patches
-      against `boolean.rs`, `invariants.rs`, `ops.rs`, and `remesh.rs`, verified against
-      BOTH the counterexample bank AND `cargo test --release -p forma-core`.
+      to `counterexamples/`. When `OPENROUTER_API_KEY` is set, rotates across active
+      counterexamples to propose targeted patches against `boolean.rs`, `invariants.rs`,
+      `ops.rs`, and `remesh.rs`, verified against BOTH the counterexample bank AND
+      `cargo test --release -p forma-core`.
 
-  Track 3 — Agent-Pilot Token Efficiency & 1-Shot Accuracy Autoresearch (`--t3-plateau 20 --t3-max-rounds 80`)
+  Track 3 — Agent-Pilot Token Efficiency & 1-Shot Accuracy Autoresearch (`--t3-plateau 50 --t3-max-rounds 300`)
     - Offline deterministic token-budget & error-scent scoring: `forma spec` token count,
       progressive `--topic` tokens, `Scene::observe` multi-part verbosity, GBNF grammar
       size/rules/states, CLI/MCP latency, and an 8-case error-scent quality battery.
@@ -48,8 +51,8 @@ Orchestrates 3 tracks sequentially (or individually via `--tracks 1,2,3`):
 
 Usage:
   python3 bench/colab_autoresearch_w4.py --dry-run --tracks 1,2,3
-  python3 bench/colab_autoresearch_w4.py --tracks 1,2,3 --max-minutes 360 --resume \
-      --drive-dir /content/drive/MyDrive/forma_w4_autoresearch
+  python3 bench/colab_autoresearch_w4.py --tracks 1,2,3 --max-minutes 1440 --schedule round-robin \
+      --slice-rounds 10 --resume --drive-dir /content/drive/MyDrive/forma_w4_autoresearch
 """
 from __future__ import annotations
 
@@ -1804,13 +1807,31 @@ def run_track1(
     rng: random.Random,
     api_key: Optional[str],
     deadline: float,
-) -> None:
+    slice_rounds: Optional[int] = None,
+) -> bool:
+    t1 = ckpt.state["track1"]
+    # Auto-reopen if resumed with higher round/plateau limits
+    if 1 in ckpt.state["completed_tracks"] and t1["plateau"] < args.t1_plateau and t1["round"] < args.t1_max_rounds:
+        ckpt.state["completed_tracks"] = [x for x in ckpt.state["completed_tracks"] if x != 1]
+        print(
+            f"[T1 RESUME] Re-opening Track 1 for extended run "
+            f"(round {t1['round']}/{args.t1_max_rounds}, plateau {t1['plateau']}/{args.t1_plateau}).",
+            flush=True,
+        )
+
+    if 1 in ckpt.state["completed_tracks"] and not args.dry_run:
+        return False
+
+    slice_tag = f" | Slice={slice_rounds}" if slice_rounds else ""
     print("\n======================================================================", flush=True)
     print("  TRACK 1: KERNEL SPEED & 10-PART SESSION AUTORESEARCH", flush=True)
-    print(f"  Plateau={args.t1_plateau} | MaxRounds={args.t1_max_rounds} | MinSpeedup={MIN_SPEEDUP_RATIO*100:.1f}%", flush=True)
+    print(
+        f"  Round={t1['round']}/{args.t1_max_rounds} | Plateau={t1['plateau']}/{args.t1_plateau} "
+        f"| MinSpeedup={MIN_SPEEDUP_RATIO*100:.1f}%{slice_tag}",
+        flush=True,
+    )
     print("======================================================================", flush=True)
 
-    t1 = ckpt.state["track1"]
     if t1["baseline"] is None:
         ok, base = eval_track1(repeats=2)
         if not ok:
@@ -1837,23 +1858,28 @@ def run_track1(
             else:
                 print(f"  [WARN] Knob regex missed: {knob.name} in {knob.rel_file}", flush=True)
         print(f"[T1 DRY-RUN] Matched {matched}/{len(TRACK1_KNOBS)} tunable kernel knobs.", flush=True)
-        return
+        return False
 
-    if 1 in ckpt.state["completed_tracks"]:
-        print("[T1 RESUME] Track 1 already marked complete — skipping.", flush=True)
-        return
-
-    history: List[str] = []
-    while t1["plateau"] < args.t1_plateau and t1["round"] < args.t1_max_rounds and time.perf_counter() < deadline:
+    history: List[str] = list(t1.get("history", []))[-24:]
+    slice_done = 0
+    while (
+        t1["plateau"] < args.t1_plateau
+        and t1["round"] < args.t1_max_rounds
+        and time.perf_counter() < deadline
+        and (slice_rounds is None or slice_done < slice_rounds)
+    ):
         t1["round"] += 1
+        slice_done += 1
         r_idx = t1["round"]
-        use_llm = bool(api_key) and (r_idx % 3 == 0)
+        # Escalate LLM cadence during long plateaus to escape local optima
+        llm_period = 2 if t1["plateau"] >= 10 else 3
+        use_llm = bool(api_key) and (r_idx % llm_period == 0)
         target_path: Optional[Path] = None
         new_src: Optional[str] = None
         label = ""
 
         if use_llm and api_key:
-            rel_file = TRACK1_LLM_FILES[(r_idx // 3 - 1) % len(TRACK1_LLM_FILES)]
+            rel_file = TRACK1_LLM_FILES[(r_idx // llm_period - 1) % len(TRACK1_LLM_FILES)]
             target_path = ROOT / rel_file
             metrics_str = (
                 f"composite_ms={best['composite_ms']:.2f}ms, perf_bench={best['suite_ms']:.2f}ms, "
@@ -1882,7 +1908,14 @@ def run_track1(
                 print(f"[T1 R{r_idx:03d}] SKIP  | {label:32s} | {reason}", flush=True)
                 continue
         else:
-            scale = 0.65 if t1["plateau"] < 8 else (1.15 if t1["plateau"] < 16 else 1.70)
+            if t1["plateau"] < 10:
+                scale = 0.65
+            elif t1["plateau"] < 25:
+                scale = 1.25
+            elif t1["plateau"] < 40:
+                scale = 1.85
+            else:
+                scale = 2.40
             target_path, new_src, desc = mutate_track1_knob(rng, scale)
             label = f"evo({desc[:32]})"
 
@@ -1931,6 +1964,7 @@ def run_track1(
         if not kept:
             t1["plateau"] += 1
         history.append(f"R{r_idx} {'KEEP' if kept else 'REVERT'} {label}: {reason}")
+        t1["history"] = history[-24:]
         ckpt.append_log(
             {
                 "track": 1,
@@ -1949,9 +1983,11 @@ def run_track1(
             flush=True,
         )
 
-    if time.perf_counter() < deadline:
+    finished = t1["plateau"] >= args.t1_plateau or t1["round"] >= args.t1_max_rounds
+    if finished and 1 not in ckpt.state["completed_tracks"]:
         ckpt.state["completed_tracks"].append(1)
         ckpt.save_and_mirror()
+    return not finished and time.perf_counter() < deadline
 
 
 def run_track2(
@@ -1960,13 +1996,30 @@ def run_track2(
     rng: random.Random,
     api_key: Optional[str],
     deadline: float,
-) -> None:
+    slice_rounds: Optional[int] = None,
+) -> bool:
+    t2 = ckpt.state["track2"]
+    if 2 in ckpt.state["completed_tracks"] and t2["plateau"] < args.t2_plateau and t2["round"] < args.t2_max_rounds:
+        ckpt.state["completed_tracks"] = [x for x in ckpt.state["completed_tracks"] if x != 2]
+        print(
+            f"[T2 RESUME] Re-opening Track 2 for extended run "
+            f"(round {t2['round']}/{args.t2_max_rounds}, plateau {t2['plateau']}/{args.t2_plateau}).",
+            flush=True,
+        )
+
+    if 2 in ckpt.state["completed_tracks"] and not args.dry_run:
+        return False
+
+    slice_tag = f" | Slice={slice_rounds}" if slice_rounds else ""
     print("\n======================================================================", flush=True)
     print("  TRACK 2: ADVERSARIAL GEOMETRY SOUNDNESS & FUZZ AUTORESEARCH (CEGAR)", flush=True)
-    print(f"  Plateau={args.t2_plateau} | MaxRounds={args.t2_max_rounds}", flush=True)
+    print(
+        f"  Round={t2['round']}/{args.t2_max_rounds} | Plateau={t2['plateau']}/{args.t2_plateau} "
+        f"| FuzzPerRound={args.t2_fuzz_per_round}{slice_tag}",
+        flush=True,
+    )
     print("======================================================================", flush=True)
 
-    t2 = ckpt.state["track2"]
     known_sigs = set(t2.get("known_ce_sigs", []))
 
     if t2["baseline"] is None:
@@ -2000,19 +2053,22 @@ def run_track2(
             for fc in base_snap["failed_cases"]:
                 print(f"  [T2 FAIL] {fc['case_id']} ({fc['category']}): {fc['error']}", flush=True)
         print("[T2 DRY-RUN] Canonical 6-family adversarial suite verified.", flush=True)
-        return
+        return False
 
-    if 2 in ckpt.state["completed_tracks"]:
-        print("[T2 RESUME] Track 2 already marked complete — skipping.", flush=True)
-        return
-
-    history: List[str] = []
-    while t2["plateau"] < args.t2_plateau and t2["round"] < args.t2_max_rounds and time.perf_counter() < deadline:
+    history: List[str] = list(t2.get("history", []))[-24:]
+    slice_done = 0
+    while (
+        t2["plateau"] < args.t2_plateau
+        and t2["round"] < args.t2_max_rounds
+        and time.perf_counter() < deadline
+        and (slice_rounds is None or slice_done < slice_rounds)
+    ):
         t2["round"] += 1
+        slice_done += 1
         r_idx = t2["round"]
 
         # Step A: Evolutionary fuzz generation to hunt new counterexamples
-        fuzz_cases = generate_mutated_adversarial_cases(rng, r_idx, count=6)
+        fuzz_cases = generate_mutated_adversarial_cases(rng, r_idx, count=args.t2_fuzz_per_round)
         fuzz_res = eval_adversarial_suite(fuzz_cases)
         new_ces = 0
         for fc in fuzz_res["failed_cases"]:
@@ -2045,7 +2101,8 @@ def run_track2(
 
         # Step B: CEGAR LLM patch repair when OPENROUTER_API_KEY is set and active counterexamples exist
         if api_key and bank_res["failed_cases"]:
-            top_fail = bank_res["failed_cases"][0]
+            # Rotate across all active counterexamples instead of getting stuck on failed_cases[0]
+            top_fail = bank_res["failed_cases"][(r_idx - 1) % len(bank_res["failed_cases"])]
             top_case = next((c for c in ce_bank if c.case_id == top_fail["case_id"]), ce_bank[0])
             rel_file = pick_t2_target_file(top_case.category, top_fail.get("error", ""))
             target_path = ROOT / rel_file
@@ -2115,6 +2172,7 @@ def run_track2(
             t2["plateau"] += 1
 
         history.append(f"R{r_idx} {'KEEP' if kept else 'SCAN'} {label}: {reason}")
+        t2["history"] = history[-24:]
         ckpt.append_log(
             {
                 "track": 2,
@@ -2136,9 +2194,11 @@ def run_track2(
             flush=True,
         )
 
-    if time.perf_counter() < deadline:
+    finished = t2["plateau"] >= args.t2_plateau or t2["round"] >= args.t2_max_rounds
+    if finished and 2 not in ckpt.state["completed_tracks"]:
         ckpt.state["completed_tracks"].append(2)
         ckpt.save_and_mirror()
+    return not finished and time.perf_counter() < deadline
 
 
 def run_track3(
@@ -2147,13 +2207,29 @@ def run_track3(
     rng: random.Random,
     api_key: Optional[str],
     deadline: float,
-) -> None:
+    slice_rounds: Optional[int] = None,
+) -> bool:
+    t3 = ckpt.state["track3"]
+    if 3 in ckpt.state["completed_tracks"] and api_key and t3["plateau"] < args.t3_plateau and t3["round"] < args.t3_max_rounds:
+        ckpt.state["completed_tracks"] = [x for x in ckpt.state["completed_tracks"] if x != 3]
+        print(
+            f"[T3 RESUME] Re-opening Track 3 for extended run "
+            f"(round {t3['round']}/{args.t3_max_rounds}, plateau {t3['plateau']}/{args.t3_plateau}).",
+            flush=True,
+        )
+
+    if 3 in ckpt.state["completed_tracks"] and not args.dry_run:
+        return False
+
+    slice_tag = f" | Slice={slice_rounds}" if slice_rounds else ""
     print("\n======================================================================", flush=True)
     print("  TRACK 3: AGENT-PILOT TOKEN EFFICIENCY & 1-SHOT ACCURACY AUTORESEARCH", flush=True)
-    print(f"  Plateau={args.t3_plateau} | MaxRounds={args.t3_max_rounds}", flush=True)
+    print(
+        f"  Round={t3['round']}/{args.t3_max_rounds} | Plateau={t3['plateau']}/{args.t3_plateau}{slice_tag}",
+        flush=True,
+    )
     print("======================================================================", flush=True)
 
-    t3 = ckpt.state["track3"]
     if t3["baseline"] is None:
         ok_off, off = eval_track3_offline()
         if not ok_off:
@@ -2190,11 +2266,7 @@ def run_track3(
 
     if args.dry_run:
         print("[T3 DRY-RUN] Offline token-budget, GBNF, observe verbosity & error-scent battery verified.", flush=True)
-        return
-
-    if 3 in ckpt.state["completed_tracks"]:
-        print("[T3 RESUME] Track 3 already marked complete — skipping.", flush=True)
-        return
+        return False
 
     if not api_key:
         print(
@@ -2202,17 +2274,25 @@ def run_track3(
             "set OPENROUTER_API_KEY in Colab Secrets to enable live 1-shot SPEC_PIPE / error-hint hill-climbing.",
             flush=True,
         )
-        ckpt.state["completed_tracks"].append(3)
-        ckpt.save_and_mirror()
-        return
+        if 3 not in ckpt.state["completed_tracks"]:
+            ckpt.state["completed_tracks"].append(3)
+            ckpt.save_and_mirror()
+        return False
 
     t3_targets = [
         "crates/forma-lang/src/lib.rs",
         "crates/forma-lang/src/pipeline.rs",
     ]
-    history: List[str] = []
-    while t3["plateau"] < args.t3_plateau and t3["round"] < args.t3_max_rounds and time.perf_counter() < deadline:
+    history: List[str] = list(t3.get("history", []))[-24:]
+    slice_done = 0
+    while (
+        t3["plateau"] < args.t3_plateau
+        and t3["round"] < args.t3_max_rounds
+        and time.perf_counter() < deadline
+        and (slice_rounds is None or slice_done < slice_rounds)
+    ):
         t3["round"] += 1
+        slice_done += 1
         r_idx = t3["round"]
         rel_file = t3_targets[(r_idx - 1) % len(t3_targets)]
         target_path = ROOT / rel_file
@@ -2298,6 +2378,7 @@ def run_track3(
         if not kept:
             t3["plateau"] += 1
         history.append(f"R{r_idx} {'KEEP' if kept else 'REVERT'} {label}: {reason}")
+        t3["history"] = history[-24:]
         ckpt.append_log(
             {
                 "track": 3,
@@ -2317,9 +2398,11 @@ def run_track3(
             flush=True,
         )
 
-    if time.perf_counter() < deadline:
+    finished = t3["plateau"] >= args.t3_plateau or t3["round"] >= args.t3_max_rounds
+    if finished and 3 not in ckpt.state["completed_tracks"]:
         ckpt.state["completed_tracks"].append(3)
         ckpt.save_and_mirror()
+    return not finished and time.perf_counter() < deadline
 
 
 # ===========================================================================
@@ -2344,17 +2427,35 @@ def parse_tracks(spec: str) -> List[int]:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Forma Wave 4 Long-Plateau Multi-Track Autoresearch Engine (Colab & Local).",
+        description="Forma Wave 4 Marathon Long-Plateau Multi-Track Autoresearch Engine (Colab & Local).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     ap.add_argument("--tracks", default="1,2,3", help="Comma-separated tracks to execute (subset of 1,2,3).")
-    ap.add_argument("--max-minutes", type=float, default=360.0, help="Global wall-clock safety budget in minutes.")
-    ap.add_argument("--t1-plateau", type=int, default=25, help="Track 1 consecutive non-improving rounds before stopping.")
-    ap.add_argument("--t1-max-rounds", type=int, default=120, help="Track 1 maximum rounds.")
-    ap.add_argument("--t2-plateau", type=int, default=25, help="Track 2 consecutive non-improving rounds before stopping.")
-    ap.add_argument("--t2-max-rounds", type=int, default=120, help="Track 2 maximum rounds.")
-    ap.add_argument("--t3-plateau", type=int, default=20, help="Track 3 consecutive non-improving rounds before stopping.")
-    ap.add_argument("--t3-max-rounds", type=int, default=80, help="Track 3 maximum rounds.")
+    ap.add_argument(
+        "--max-minutes",
+        type=float,
+        default=1440.0,
+        help="Global wall-clock safety budget in minutes (default 1440 = 24h; set 0 for unlimited until plateau/max-rounds).",
+    )
+    ap.add_argument(
+        "--schedule",
+        choices=("round-robin", "sequential"),
+        default="round-robin",
+        help="Track scheduling mode: round-robin interleaves all selected tracks in slices so no track starves.",
+    )
+    ap.add_argument(
+        "--slice-rounds",
+        type=int,
+        default=10,
+        help="Rounds per track per cycle when --schedule round-robin is active.",
+    )
+    ap.add_argument("--t1-plateau", type=int, default=60, help="Track 1 consecutive non-improving rounds before stopping.")
+    ap.add_argument("--t1-max-rounds", type=int, default=500, help="Track 1 maximum rounds.")
+    ap.add_argument("--t2-plateau", type=int, default=60, help="Track 2 consecutive non-improving rounds before stopping.")
+    ap.add_argument("--t2-max-rounds", type=int, default=500, help="Track 2 maximum rounds.")
+    ap.add_argument("--t2-fuzz-per-round", type=int, default=10, help="Track 2 mutated adversarial scripts evaluated per round.")
+    ap.add_argument("--t3-plateau", type=int, default=50, help="Track 3 consecutive non-improving rounds before stopping.")
+    ap.add_argument("--t3-max-rounds", type=int, default=300, help="Track 3 maximum rounds.")
     ap.add_argument("--resume", action="store_true", help="Resume from checkpoint JSONL/state (local or --drive-dir).")
     ap.add_argument("--drive-dir", default="", help="Optional Google Drive directory to mirror checkpoints/patches every round.")
     ap.add_argument("--out-dir", default="", help="Output directory for state, report, charts, counterexamples, and tarball.")
@@ -2370,7 +2471,7 @@ def main() -> None:
     tracks = parse_tracks(args.tracks)
 
     t0_all = time.perf_counter()
-    deadline = t0_all + args.max_minutes * 60.0
+    deadline = float("inf") if args.max_minutes <= 0 else (t0_all + args.max_minutes * 60.0)
     rng = random.Random(args.seed)
     api_key = get_openrouter_key()
 
@@ -2391,9 +2492,20 @@ def main() -> None:
         dry_run=args.dry_run,
     )
 
+    budget_str = "UNLIMITED" if args.max_minutes <= 0 else f"{args.max_minutes:.0f}m ({args.max_minutes/60.0:.1f}h)"
     print("======================================================================", flush=True)
-    print("  FORMA WAVE 4 LONG-PLATEAU MULTI-TRACK AUTORESEARCH ENGINE", flush=True)
-    print(f"  Tracks={tracks} | MaxMinutes={args.max_minutes:.0f} | CPUs={os.cpu_count()} | DryRun={args.dry_run}", flush=True)
+    print("  FORMA WAVE 4 MARATHON LONG-PLATEAU MULTI-TRACK AUTORESEARCH ENGINE", flush=True)
+    print(
+        f"  Tracks={tracks} | Schedule={args.schedule} (slice={args.slice_rounds}) | Budget={budget_str} "
+        f"| CPUs={os.cpu_count()} | DryRun={args.dry_run}",
+        flush=True,
+    )
+    print(
+        f"  Limits: T1({args.t1_max_rounds}r/p{args.t1_plateau}) "
+        f"T2({args.t2_max_rounds}r/p{args.t2_plateau}) "
+        f"T3({args.t3_max_rounds}r/p{args.t3_plateau})",
+        flush=True,
+    )
     print(f"  LLM Mode={'ENABLED (' + args.model + ')' if api_key else 'OFFLINE (deterministic evolutionary + CEGAR)'}", flush=True)
     print(f"  OutDir={out_dir} | DriveMirror={drive_dir or 'disabled'}", flush=True)
     print("======================================================================", flush=True)
@@ -2408,12 +2520,30 @@ def main() -> None:
     if not ok_b:
         raise SystemExit(f"Initial release build failed:\n{err_b}")
 
-    if 1 in tracks and time.perf_counter() < deadline:
-        run_track1(args, ckpt, rng, api_key, deadline)
-    if 2 in tracks and time.perf_counter() < deadline:
-        run_track2(args, ckpt, rng, api_key, deadline)
-    if 3 in tracks and time.perf_counter() < deadline:
-        run_track3(args, ckpt, rng, api_key, deadline)
+    runners = {1: run_track1, 2: run_track2, 3: run_track3}
+
+    if args.dry_run or args.schedule == "sequential" or len(tracks) == 1:
+        for tid in tracks:
+            if time.perf_counter() >= deadline:
+                break
+            runners[tid](args, ckpt, rng, api_key, deadline, slice_rounds=None)
+    else:
+        cycle = 0
+        active = list(tracks)
+        while active and time.perf_counter() < deadline:
+            cycle += 1
+            print(f"\n******************** MARATHON CYCLE {cycle} (active tracks: {active}) ********************", flush=True)
+            still_active: List[int] = []
+            for tid in active:
+                if time.perf_counter() >= deadline:
+                    break
+                more = runners[tid](args, ckpt, rng, api_key, deadline, slice_rounds=max(1, args.slice_rounds))
+                if more:
+                    still_active.append(tid)
+            active = still_active
+            # Refresh progression chart & tarball after every full cycle so Drive always has live artifacts
+            ckpt.render_charts()
+            ckpt.save_and_mirror(build_tar=True)
 
     elapsed_s = round(time.perf_counter() - t0_all, 1)
 
