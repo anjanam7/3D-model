@@ -173,7 +173,7 @@ mug = _body | add(_handle)
 - **Review renders (CLI):** any camera flag turns `--render x.png` into one camera: `--camera ortho|persp --yaw 45 --pitch 55 --size 720 --ortho-scale S --target x,y,z --ground r,g,b --sun x,y,z|camera-left --ss 1..4`. `--turntable spin.mp4 --frames 120` orbits; `--clip-list` lists clips; `--anim walk.mp4 --clip Walk --loops 4 --in-place` plays one (`--clip Walk --time 0.5` for a still).
 
 ### Tileable Wall Segment From a Scanned Mesh
-```forma
+```text
 wall = load("raw_wall.glb")
   | intersect(box(0.9, 2, 3), at=(-0.45, 0, 0), cap="nearest")
   | decimate(faces=4500)
