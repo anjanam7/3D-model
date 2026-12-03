@@ -5,7 +5,7 @@
 //!   1. `eval`     — Execute Forma modeling script (transactional; returns compact ~120-tok state + diff)
 //!   2. `inspect`  — Return compact spatial/topological summary + face tags without mutating state
 //!   3. `tx`       — Instant copy-on-write snapshot/rollback/undo/reset (`checkpoint`, `rollback`, `undo`, `reset`)
-//!   4. `export`   — Export scene or single part to `.glb`, `.obj`, `.stl` (or `.blend` via bridge)
+//!   4. `export`   — Export scene or single part to `.glb`, `.obj`, `.stl`, `.svg` blueprint / section view, or `.png` preview
 
 use forma_core::Scene;
 use forma_lang::{eval_script, spec_topic, Dialect, SPEC_PIPE};
@@ -51,13 +51,14 @@ fn tools_schema() -> Value {
         },
         {
             "name": "export",
-            "description": "Export .glb/.step/.3mf/.stl/.obj/.svg or 4-view .png.",
+            "description": "Export .glb/.step/.3mf/.stl/.obj/.svg or 4-view .png. .svg + section (x|y|z=OFFSET | NX,NY,NZ@OFFSET) = hatched section view.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "part": { "type": "string" },
                     "scene": { "type": "boolean" },
+                    "section": { "type": "string" },
                     "size": { "type": "integer" }
                 },
                 "required": ["path"]
@@ -125,6 +126,10 @@ fn handle_tool_call(scene: &mut Scene, name: &str, args: &Value) -> (bool, Strin
                 .extension()
                 .and_then(|s| s.to_str())
                 .map_or(false, |s| s.eq_ignore_ascii_case("png"));
+            let is_svg = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map_or(false, |s| s.eq_ignore_ascii_case("svg"));
             let is_scene = args.get("scene").and_then(|v| v.as_bool()).unwrap_or(false);
             if is_scene {
                 match scene.export_scene_glb_bytes(true) {
@@ -132,6 +137,18 @@ fn handle_tool_call(scene: &mut Scene, name: &str, args: &Value) -> (bool, Strin
                         Ok(()) => (false, format!("OK exported multi-node scene '{p}' ({} bytes, parts={})", bytes.len(), scene.part_names().len())),
                         Err(e) => (true, format!("ERR: {e}")),
                     },
+                    Err(e) => (true, format!("ERR: {e}")),
+                }
+            } else if is_svg {
+                let t0 = std::time::Instant::now();
+                let section = args.get("section").and_then(|v| v.as_str());
+                let drawn = match section {
+                    Some(spec) => scene.export_section_svg(&path, part, spec),
+                    None => scene.export_blueprint_svg(&path, part),
+                };
+                let kind = if section.is_some() { "section view" } else { "engineering blueprint" };
+                match drawn {
+                    Ok(()) => (false, format!("OK drew {kind} '{p}' [{:.2}ms]", t0.elapsed().as_secs_f64() * 1000.0)),
                     Err(e) => (true, format!("ERR: {e}")),
                 }
             } else if is_png {

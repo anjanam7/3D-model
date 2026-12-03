@@ -23,6 +23,8 @@ export interface EvalOptions {
 export interface ExportOptions extends EvalOptions {
   part?: string;
   size?: number;
+  /** With format "svg": cutting plane "x|y|z=OFFSET" or "NX,NY,NZ@OFFSET" -> hatched section view. */
+  section?: string;
 }
 
 export interface SpecOptions {
@@ -36,7 +38,7 @@ export class FormaSession {
   tx(action: "checkpoint" | "rollback" | "undo" | "reset", tag?: string): string;
   exportBytes(
     format: "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "svg" | "png",
-    opts?: { part?: string; size?: number }
+    opts?: { part?: string; size?: number; section?: string }
   ): Uint8Array;
   invariants(part?: string): FormaInvariants;
   free(): void;
@@ -55,5 +57,5 @@ export function exportMesh(
   opts?: ExportOptions
 ): Promise<Uint8Array>;
 export function renderPng(code: string, size?: number, opts?: EvalOptions): Promise<Uint8Array>;
-export function drawSvg(code: string, opts?: EvalOptions): Promise<string>;
+export function drawSvg(code: string, opts?: ExportOptions): Promise<string>;
 export function getSpec(opts?: SpecOptions): Promise<string>;

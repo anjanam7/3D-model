@@ -37,6 +37,9 @@ section(flange, 0.0)
   assert.equal(png[1], 0x50); // PNG signature
   const svg = await drawSvg(flangeCode, { strict: true });
   assert.ok(svg.includes("<svg") && svg.includes("FORMA"), "valid SVG blueprint");
+  const secSvg = await drawSvg(flangeCode, { strict: true, section: "y=0" });
+  assert.ok(secSvg.includes("SECTION A-A (y=0.000)") && secSvg.includes('fill="url(#hatch)"'), "hatched section view");
+  await assert.rejects(() => drawSvg(flangeCode, { section: "z=9" }), /does not cut the part/);
 
   // Stateful session + tx checkpoint/rollback
   const engine = await loadForma();
@@ -64,6 +67,9 @@ section(flange, 0.0)
   );
   assert.ok(cliOut.includes("WT=ok") && cliOut.includes("NM=0"), cliOut);
   assert.ok(statSync(cliGlb).size > 500 && statSync(cliPng).size > 1000 && statSync(cliSvg).size > 500);
+  const cliSec = join(tmp, "cli_section.svg");
+  execFileSync(process.execPath, [cli, "draw", "--section", "x=0.5", "--out", cliSec], { input: flangeCode, encoding: "utf-8" });
+  assert.ok(readFileSync(cliSec, "utf-8").includes("SECTION A-A (x=0.500)"), "CLI draw --section");
   console.log("PASS 2/4: CLI bin/forma.mjs (eval --strict + .glb/.png/.svg)");
 
   // 3. Test every recipe inside SKILL.md via npm WASM CLI
@@ -82,6 +88,7 @@ section(flange, 0.0)
   // 4. MCP stdio server bin/forma-mcp.mjs
   const mcpGlb = join(tmp, "mcp.glb");
   const mcpPng = join(tmp, "mcp.png");
+  const mcpSection = join(tmp, "mcp_section.svg");
   const requests = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
     { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
@@ -89,6 +96,7 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "tx", arguments: { action: "checkpoint", tag: "base" } } },
     { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "export", arguments: { path: mcpGlb } } },
     { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "export", arguments: { path: mcpPng, size: 256 } } },
+    { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "export", arguments: { path: mcpSection, section: "z=0.1" } } },
   ];
   const mcpResponses = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(ROOT, "bin", "forma-mcp.mjs")], {
@@ -107,12 +115,14 @@ section(flange, 0.0)
     child.stdin.end();
   });
 
-  assert.equal(mcpResponses.length, 6);
+  assert.equal(mcpResponses.length, 7);
   assert.equal(mcpResponses[1].result.tools.length, 4);
   assert.equal(mcpResponses[2].result.isError, false);
   assert.ok(mcpResponses[2].result.content[0].text.includes("WT=ok"));
   assert.ok(statSync(mcpGlb).size > 200 && statSync(mcpPng).size > 1000);
-  console.log("PASS 4/4: MCP stdio server bin/forma-mcp.mjs (4 tools + .glb/.png export)");
+  assert.ok(mcpResponses[6].result.content[0].text.includes("section view"), mcpResponses[6].result.content[0].text);
+  assert.ok(readFileSync(mcpSection, "utf-8").includes("SECTION A-A (z=0.100)"));
+  console.log("PASS 4/4: MCP stdio server bin/forma-mcp.mjs (4 tools + .glb/.png/section .svg export)");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

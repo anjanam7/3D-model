@@ -182,6 +182,7 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
         .to_lowercase();
     let size = req.get("size").and_then(|v| v.as_u64()).unwrap_or(512) as usize;
     let part = req.get("part").and_then(|v| v.as_str());
+    let section = req.get("section").and_then(|v| v.as_str());
 
     let mut scene = Scene::new();
     scene.strict_manifold = strict;
@@ -230,7 +231,7 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
     let inv = MeshInvariants::compute(&mesh);
     let out_bytes = match format.as_str() {
         "png" => forma_core::render::render_quad_png_bytes(&mesh, size),
-        "svg" => forma_core::render::render_blueprint_svg_string(&mesh, part.unwrap_or("FORMA PART")).map(|s| s.into_bytes()),
+        "svg" => forma_core::render::render_svg(&mesh, part.unwrap_or("FORMA PART"), section).map(|s| s.into_bytes()),
         other => forma_core::export::export_mesh_bytes(&mesh, other),
     };
     match out_bytes {

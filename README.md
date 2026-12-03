@@ -23,7 +23,7 @@ Forma replaces headless Blender's 3D mesh modeling, boolean, and studio-preview 
 
 - **Declarative `Forma-Pipe` Language:** Chain primitives and ops cleanly (`box | bevel | shell | cut`) with semantic selectors (`vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `top`, `sides`)—zero fragile integer vertex indices.
 - **Fast, Watertight Pure-Rust Kernel:** Double-precision polyhedral mesh kernel (watertight manifold polygons/triangles), BVH-localized booleans with automatic batch chunking & fallback for multi-hole patterns, Link-Condition coplanar mesh simplification, ring-preserving bevels, shell/solidify, crease-aware Catmull-Clark subsurf, `pipe`, `loft` (`segs` 8..128), helical `thread`, `sweep`, `text3d`, and `pattern_linear`/`pattern_radial`.
-- **Spatial Constraints & Queries:** Relational placement (`| on(base)`, `| align(axis, min|center|max, val)`), exact 3D `clearance(a, b)`, 2D `section(part, z)` loop/area queries, and Euler genus (`g`) diagnostics.
+- **Spatial Constraints & Queries:** Relational placement (`| on(base)`, `| align(axis, min|center|max, val)`), exact 3D `clearance(a, b)`, 2D `section(part, z=|x=|y=|normal=)` loop/area queries (plus hatched SVG section views via `forma draw --section`), and Euler genus (`g`) diagnostics.
 - **Zero-GPU Rendering & Blueprints:** Built-in 4-view (`Front / Right / Top / Iso`) studio PNG renderer with SSAO-lite + depth silhouettes + pure-Rust Deflate compression (`~20–75 KB` PNG in ~4 ms), plus dimensioned 1200×900 vector SVG technical blueprints (`forma draw`).
 - **Universal Import, Decimation & Export:** Pure-Rust `.glb` (glTF 2.0 Y-up), `.obj`, and `.stl` importers (`load("item.glb")`), topology-preserving QEM mesh decimation (`| decimate(0.5)`), native `.glb` (PBR + LSCM/triplanar UVs), faceted ISO 10303-21 `.step` (watertight planar-face solid; no analytic cylinders/NURBS), `.3mf`, `.stl`, `.obj`, `.svg`, `.png`, and `.blend` (via optional Blender bridge).
 - **Optional Headless Server (`forma-server`):** Separate opt-in HTTP/1.1 worker crate (`cargo build --release -p forma-server`, compact static binary, `< 5 MB` scratch `Dockerfile`) with zero impact on the core `forma` CLI, `forma-mcp`, or `forma-3d` npm/WASM bundle.
@@ -89,7 +89,19 @@ forma spec                                       # ~355-token language reference
 forma eval --strict --out out.glb script.forma   # transactional eval + ~100-tok spatial diff
 forma render --out preview.png script.forma      # 4-view studio PNG (~4 ms, zero GPU)
 forma draw --out blueprint.svg script.forma      # dimensioned vector engineering blueprint
+forma draw --section z=0.5 --out cut.svg script.forma   # hatched section view (x|y|z=OFFSET or NX,NY,NZ@OFFSET)
 ```
+
+### Section views (cut a model by a plane)
+
+`section(part, z=0.5)` | `x=` | `y=` | `normal=(1,1,0), offset=0.5` reports loop count, net area, perimeter, and in-plane bounds of the cut. To *see* it, add `--section PLANE` to `forma draw` (or `forma eval --draw`): the SVG shows the hatched cut faces, a labeled grid, overall dimensions, and area / perimeter / loop count. Use `--part NAME` to cut a specific part (union several parts into one, e.g. `asm = case | add(board)`, to see them together).
+
+```bash
+forma draw --section y=0 --part case --out case_y0.svg pi_case.forma   # front view of the cut
+forma draw --section "1,1,0@0.3" --out diag.svg script.forma            # arbitrary plane n.p = offset
+```
+
+MCP: `export(path="cut.svg", section="z=0.5")`. JS: `drawSvg(code, { section: "z=0.5" })`. HTTP: `POST /v1/eval` with `format: "svg"` and `section`. Axis planes use the matching blueprint view (`z` = TOP, `y` = FRONT, `x` = RIGHT); arbitrary normals are viewed from the `+n` side.
 
 ---
 

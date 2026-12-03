@@ -16,18 +16,22 @@ fn print_help() {
         "forma 0.4.1 — ultra-fast, headless, watertight, LLM-native 3D modeling engine\n\
          \n\
          USAGE:\n\
-           forma eval [--dialect pipe|compact] [--strict|--no-strict] [--json] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--draw blueprint.svg] [file|-]\n\
-           forma render [--size 512] --out preview.png [file|-]\n\
-           forma draw --out blueprint.svg [file|-]\n\
+           forma eval [--dialect pipe|compact] [--strict|--no-strict] [--json] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--draw blueprint.svg] [--section PLANE] [--part NAME] [file|-]\n\
+           forma render [--size 512] [--part NAME] --out preview.png [file|-]\n\
+           forma draw [--section PLANE] [--part NAME] --out blueprint.svg [file|-]\n\
            forma spec [--dialect pipe|compact] [--gbnf]\n\
            forma --help\n\
+         \n\
+         --part NAME exports/renders/draws that part instead of the last assigned one.\n\
+         --section PLANE turns the --draw/draw SVG into a hatched section view of the cut. PLANE is x|y|z=OFFSET\n\
+         (e.g. z=0.5) or NX,NY,NZ@OFFSET for an arbitrary plane.\n\
          \n\
          Reads modeling commands from file or stdin, runs automatic topological invariant checks,\n\
          emits compact spatial/topological diagnostics to stdout, and exports deterministically."
     );
 }
 
-fn export_with_blend_bridge(scene: &Scene, out: &PathBuf) -> Result<(), String> {
+fn export_with_blend_bridge(scene: &Scene, out: &PathBuf, part: Option<&str>) -> Result<(), String> {
     let ext = out
         .extension()
         .and_then(|s| s.to_str())
@@ -35,7 +39,7 @@ fn export_with_blend_bridge(scene: &Scene, out: &PathBuf) -> Result<(), String> 
         .unwrap_or_default();
     if ext == "blend" {
         let tmp_glb = out.with_extension("tmp_forma.glb");
-        scene.export(&tmp_glb, None).map_err(|e| e.to_string())?;
+        scene.export(&tmp_glb, part).map_err(|e| e.to_string())?;
         let blender = std::env::var("BLENDER_BIN")
             .unwrap_or_else(|_| "/Applications/Blender.app/Contents/MacOS/Blender".into());
         let py = format!(
@@ -58,7 +62,7 @@ fn export_with_blend_bridge(scene: &Scene, out: &PathBuf) -> Result<(), String> 
         }
         Ok(())
     } else {
-        scene.export(out, None).map(|_| ()).map_err(|e| e.to_string())
+        scene.export(out, part).map(|_| ()).map_err(|e| e.to_string())
     }
 }
 
@@ -136,6 +140,8 @@ fn main() {
     let mut out_path: Option<PathBuf> = None;
     let mut render_path: Option<PathBuf> = None;
     let mut draw_path: Option<PathBuf> = None;
+    let mut section: Option<String> = None;
+    let mut part: Option<String> = None;
     let mut render_size: usize = 512;
     let mut in_file: Option<String> = None;
 
@@ -183,6 +189,22 @@ fn main() {
                 draw_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--part" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --part requires a part name");
+                    process::exit(2);
+                }
+                part = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--section" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --section requires a plane (x|y|z=OFFSET or NX,NY,NZ@OFFSET)");
+                    process::exit(2);
+                }
+                section = Some(args[i + 1].clone());
+                i += 2;
+            }
             "--size" => {
                 if i + 1 >= args.len() {
                     eprintln!("ERR: --size requires pixel integer");
@@ -212,6 +234,11 @@ fn main() {
                 i += 1;
             }
         }
+    }
+
+    if section.is_some() && draw_path.is_none() {
+        eprintln!("ERR: --section needs an SVG target (`forma draw --out FILE` or `--draw FILE`)");
+        process::exit(2);
     }
 
     let src = match in_file.as_deref() {
@@ -251,19 +278,23 @@ fn main() {
                             process::exit(1);
                         }
                     }
-                } else if let Err(e) = export_with_blend_bridge(&scene, out) {
+                } else if let Err(e) = export_with_blend_bridge(&scene, out, part.as_deref()) {
                     eprintln!("ERR: export failed: {e}");
                     process::exit(1);
                 }
             }
             if let Some(ref png) = render_path {
-                if let Err(e) = scene.render_preview(png, None, render_size) {
+                if let Err(e) = scene.render_preview(png, part.as_deref(), render_size) {
                     eprintln!("ERR: render failed: {e}");
                     process::exit(1);
                 }
             }
             if let Some(ref svg) = draw_path {
-                if let Err(e) = scene.export_blueprint_svg(svg, None) {
+                let drawn = match section.as_deref() {
+                    Some(plane) => scene.export_section_svg(svg, part.as_deref(), plane),
+                    None => scene.export_blueprint_svg(svg, part.as_deref()),
+                };
+                if let Err(e) = drawn {
                     eprintln!("ERR: draw failed: {e}");
                     process::exit(1);
                 }
