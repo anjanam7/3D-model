@@ -701,7 +701,11 @@ pub(crate) fn write_gltf_rig(skin: &Skin, srcs: &[&[usize]], bin: &mut Vec<u8>, 
     let a_ibm = add(&f32s(&ibm), None, format!(r#""componentType":5126,"count":{},"type":"MAT4""#, table.len()), bin, &mut bviews, &mut accs);
 
     // Nodes: the rig as imported, a wrapper with the placement, and the skinned mesh at the root.
-    let json_str = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
+    // Escaped JSON string contents (without the quotes), control characters included.
+    let json_str = |v: &str| {
+        let q = serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string());
+        q[1..q.len() - 1].to_string()
+    };
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
     for (i, nd) in rig.nodes.iter().enumerate() {
         children[nd.parent.filter(|&p| p < n).unwrap_or(wrapper)].push(i);

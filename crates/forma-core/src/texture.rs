@@ -130,8 +130,8 @@ pub fn downscale(img: &Rgba, max: u32) -> Rgba {
                     let wx = (x1.min(ix as f64 + 1.0) - x0.max(ix as f64)).max(0.0);
                     let w = wx * wy;
                     let o = ((iy * img.w + ix) * 4) as usize;
-                    for k in 0..4 {
-                        acc[k] += img.px[o + k] as f64 * w;
+                    for (k, a) in acc.iter_mut().enumerate() {
+                        *a += img.px[o + k] as f64 * w;
                     }
                     wsum += w;
                 }
@@ -229,7 +229,7 @@ pub fn resize_mesh_textures(mesh: &mut PolyMesh, max: u32, format: Option<&str>,
         for slot in [&mut mat.base_color_tex, &mut mat.emissive_tex] {
             let Some(tex) = slot.as_ref() else { continue };
             let key = Arc::as_ptr(&tex.data) as usize;
-            if !done.contains_key(&key) {
+            if let std::collections::hash_map::Entry::Vacant(slot_entry) = done.entry(key) {
                 let img = decode(tex)?;
                 let out_mime = target_mime.unwrap_or(if tex.mime == "image/png" { "image/png" } else { "image/webp" });
                 let needs = img.w.max(img.h) > max || out_mime != tex.mime;
@@ -241,7 +241,7 @@ pub fn resize_mesh_textures(mesh: &mut PolyMesh, max: u32, format: Option<&str>,
                 } else {
                     None
                 };
-                done.insert(key, replacement);
+                slot_entry.insert(replacement);
             }
             if let Some(Some(new_tex)) = done.get(&key) {
                 *slot = Some(new_tex.clone());

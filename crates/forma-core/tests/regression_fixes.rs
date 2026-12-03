@@ -211,18 +211,23 @@ fn test_renderer_per_view_tight_framing_on_elongated_prop() {
     let png = render_quad_png_bytes(&beam, 256).expect("quad png");
     assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 
+    let mut rendered: Vec<Vec<u8>> = Vec::new();
     for view in ["quad", "front", "back", "right", "left", "top", "iso"] {
         let bytes = render_view_png_bytes(&beam, 256, view).expect(view);
         assert_eq!(&bytes[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        assert!(bytes.len() > 1500, "view '{view}' PNG too small ({} bytes)", bytes.len());
+        rendered.push(bytes);
     }
+    assert_ne!(rendered[1], rendered[3], "front and right views of 20:1 beam must differ");
+    assert_ne!(rendered[1], rendered[6], "front and iso views of 20:1 beam must differ");
     let svg = render_blueprint_svg_string(&beam, "beam").expect("svg");
     assert!(svg.contains("8.000 m"));
     assert!(svg.contains("0.400 m"));
 }
 
 #[test]
-fn test_issue_17_sweep_and_prune_many_disjoint_shells_fast_and_accurate() {
-    // 10 x 10 x 10 = 1,000 disjoint shells (previously O(S^2) = 500k AABB pairs)
+fn test_sweep_and_prune_many_disjoint_shells_fast_and_accurate() {
+    // 10 x 10 x 10 = 1,000 disjoint shells verified via sweep-and-prune broadphase.
     let mut grid = PolyMesh::new();
     let unit = make_box(0.5, 0.5, 0.5, 1);
     for ix in 0..10 {

@@ -1,4 +1,4 @@
-//! Candidate A (Forma-Pipe): In-distribution declarative/pipeline modeling dialect.
+//! Forma-Pipe: Declarative pipeline modeling dialect (`name = prim(...) | op(...)`).
 //!
 //! Grammar overview:
 //!   stmt  := ID '=' expr | expr
@@ -8,11 +8,17 @@
 //!   arg   := [ID '='] expr
 
 use forma_core::boolean::BoolOp;
-use forma_core::math::Vec3;
+use forma_core::math::{Aabb, Vec3};
 use forma_core::selector::{EdgeSelector, FaceSelector};
 use forma_core::{PolyMesh, Scene};
 use std::collections::HashMap;
 use std::f64::consts::PI;
+
+#[derive(Default)]
+struct ArgNames {
+    pos: Vec<Option<String>>,
+    kw: HashMap<String, String>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
@@ -32,6 +38,29 @@ enum Tok {
     Slash,
     Newline,
     Eof,
+}
+
+impl Tok {
+    fn describe(&self) -> String {
+        match self {
+            Tok::Ident(s) => format!("identifier '{s}'"),
+            Tok::Num(v) => format!("number '{v}'"),
+            Tok::Str(s) => format!("string \"{s}\""),
+            Tok::LParen => "'('".into(),
+            Tok::RParen => "')'".into(),
+            Tok::LBracket => "'['".into(),
+            Tok::RBracket => "']'".into(),
+            Tok::Comma => "','".into(),
+            Tok::Eq => "'='".into(),
+            Tok::Pipe => "'|'".into(),
+            Tok::Plus => "'+'".into(),
+            Tok::Minus => "'-'".into(),
+            Tok::Star => "'*'".into(),
+            Tok::Slash => "'/'".into(),
+            Tok::Newline => "end of line".into(),
+            Tok::Eof => "end of input".into(),
+        }
+    }
 }
 
 fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
@@ -62,20 +91,23 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
             line += 1;
             i += 1;
             if depth == 0 {
-                // Peek ahead: if next non-space/comment char is '|', skip newline (multi-line pipeline!)
-                let mut k = i;
-                while k < chars.len() {
-                    if chars[k] == ' ' || chars[k] == '\t' || chars[k] == '\r' || chars[k] == '\n' {
-                        k += 1;
-                    } else if chars[k] == '#' {
-                        while k < chars.len() && chars[k] != '\n' {
-                            k += 1;
+                // Consume the entire contiguous run of whitespace/newlines/comments in O(N) total
+                // time; if the next real character is '|', suppress the newline (multi-line pipe).
+                while i < chars.len() {
+                    if chars[i] == '\n' {
+                        line += 1;
+                        i += 1;
+                    } else if chars[i] == ' ' || chars[i] == '\t' || chars[i] == '\r' {
+                        i += 1;
+                    } else if chars[i] == '#' {
+                        while i < chars.len() && chars[i] != '\n' {
+                            i += 1;
                         }
                     } else {
                         break;
                     }
                 }
-                if k < chars.len() && chars[k] == '|' {
+                if i < chars.len() && chars[i] == '|' {
                     continue;
                 }
                 out.push((Tok::Newline, line));
@@ -222,14 +254,26 @@ impl Val {
 
 const MAX_PARSE_DEPTH: usize = 128;
 const MAX_BATCH_POINTS: usize = 512;
+const MAX_COMP_ITERS: usize = 512;
+const MAX_TOTAL_COMP_STEPS: usize = 8192;
+const MAX_MACRO_DEPTH: usize = 16;
+const MAX_MACRO_CALLS: usize = 2048;
 
-/// Count-like arguments (segs, levels, n, degree) must be whole and non-negative: a fraction or a
-/// negative used to be truncated to something else without a word.
+/// Count-like arguments (segs, levels, n, degree) must be whole non-negative integers.
 fn whole_count(v: f64, ctx: &str) -> Result<usize, String> {
     if v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v <= 1.0e9 {
         Ok(v as usize)
     } else {
         Err(format!("{ctx}: count arguments (segs, levels, n, degree) must be whole numbers >= 0 (got {v})"))
+    }
+}
+
+/// Whole signed integer helper for `range(start, stop, step)` bounds.
+fn whole_int(v: f64, ctx: &str) -> Result<i64, String> {
+    if v.is_finite() && v.fract() == 0.0 && v.abs() <= 1.0e9 {
+        Ok(v as i64)
+    } else {
+        Err(format!("{ctx}: range bounds/step must be finite whole integers (got {v})"))
     }
 }
 
@@ -297,10 +341,11 @@ fn warn_if_clamped(scene: &mut Scene, op: &str, param: &str, requested: usize, l
     }
 }
 
-/// Most positional arguments each function reads. More than this used to be dropped silently.
+/// Maximum number of positional arguments each function accepts.
 fn max_call_positional(name: &str) -> Option<usize> {
     Some(match name {
-        "sqrt" | "sin" | "cos" | "asin" | "acos" | "abs" | "deg" | "rad" => 1,
+        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => 1,
+        "atan2" => 2,
         "bezier" => 2,
         "nurbs" | "bspline" => 3,
         "clearance" | "section" => 2,
@@ -320,6 +365,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "thread" | "helix" => 5,
         "sweep" => 2,
         "text3d" | "text" => 3,
+        "gear" => 5,
         "load" | "import" => 2,
         _ => return None,
     })
@@ -361,9 +407,9 @@ fn check_positional_count(n: usize, max: Option<usize>, allowed_kw: Option<&[&st
 
 const CALL_NAMES: &[&str] = &[
     "box", "cyl", "cylinder", "prism", "cone", "frustum", "sphere", "torus", "revolve", "arc_tube", "tube", "extrude2d",
-    "pipe", "hollow_cyl", "loft", "thread", "helix", "sweep", "text3d", "text", "load", "import", "bezier", "nurbs",
-    "bspline", "clearance", "section", "checkpoint", "rollback", "undo", "units", "del", "remove", "sqrt", "sin",
-    "cos", "asin", "acos", "abs", "deg", "rad",
+    "pipe", "hollow_cyl", "loft", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "bezier", "nurbs",
+    "bspline", "clearance", "section", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "sqrt", "sin",
+    "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad",
 ];
 
 const PIPE_OP_NAMES: &[&str] = &[
@@ -384,13 +430,23 @@ fn unknown_name_hint(name: &str, known: &[&str]) -> String {
     format!("{suggestion}; accepted: {}", known.join(", "))
 }
 
+fn is_builtin_name(name: &str) -> bool {
+    CALL_NAMES.contains(&name)
+        || PIPE_OP_NAMES.contains(&name)
+        || matches!(
+            name,
+            "def" | "for" | "in" | "range" | "true" | "True" | "false" | "False" | "pi" | "PI"
+        )
+}
+
 fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
-        "sqrt" | "sin" | "cos" | "asin" | "acos" | "abs" | "deg" | "rad" => &["x"],
+        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => &["x"],
+        "atan2" => &["y", "x"],
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &["points", "pts", "degree", "deg", "segs", "segments", "weights"],
         "clearance" => &["a", "b"],
-        "section" => &["part", "z"],
+        "section" => &["part", "p", "z"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
         "units" | "unit" => &["name", "unit"],
         "undo" => &[],
@@ -405,9 +461,10 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "extrude2d" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
         "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "loft" => &["sections", "profiles", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
-        "thread" | "helix" => &["r_minor", "r_min", "r_in", "r", "r_major", "r_maj", "r_out", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
+        "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
+        "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
         _ => return None,
     })
@@ -442,13 +499,30 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+#[derive(Clone)]
+struct MacroParam {
+    name: String,
+    default_range: Option<(usize, usize)>,
+}
+
+#[derive(Clone)]
+struct MacroDef {
+    params: Vec<MacroParam>,
+    body_start: usize,
+    body_end: usize,
+}
+
 struct Parser<'a> {
     toks: Vec<(Tok, usize)>,
     pos: usize,
     depth: usize,
     stmts: usize,
+    comp_steps: usize,
+    macro_depth: usize,
+    macro_calls: usize,
     scene: &'a mut Scene,
     vars: HashMap<String, Val>,
+    macros: HashMap<String, MacroDef>,
 }
 
 impl<'a> Parser<'a> {
@@ -480,7 +554,7 @@ impl<'a> Parser<'a> {
             self.bump();
             Ok(())
         } else {
-            Err(format!("line {}: expected {:?}, got {:?}", self.line(), expected, self.peek()))
+            Err(format!("line {}: expected {}, got {}", self.line(), expected.describe(), self.peek().describe()))
         }
     }
 
@@ -506,16 +580,46 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt(&mut self) -> Result<(), String> {
+        let stmt_line = self.line();
+        // Check `def name(p1, p2=default) = expr`
+        if matches!(self.peek(), Tok::Ident(s) if s == "def")
+            && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Eq))
+        {
+            return self.parse_def_stmt();
+        }
         // Check `ID = expr`
         if let Tok::Ident(name) = self.peek().clone() {
             if self.pos + 1 < self.toks.len() && matches!(self.toks[self.pos + 1].0, Tok::Eq) {
                 self.bump(); // ident
                 self.bump(); // '='
                 let val = self.parse_pipe()?;
-                if let Val::Mesh(ref m) = val {
-                    self.scene.set_part(name.clone(), m.clone()).map_err(|e| e.to_string())?;
-                }
-                self.vars.insert(name, val);
+                let stored_val = match val {
+                    Val::Mesh(m) => {
+                        if !name.starts_with('_') {
+                            self.scene
+                                .set_part(name.clone(), m)
+                                .map_err(|e| format!("line {stmt_line}: {e}"))?;
+                            // Keep Parser::vars synced with the winding-corrected mesh stored in Scene.
+                            Val::Mesh(
+                                (**self
+                                    .scene
+                                    .get_part(&name)
+                                    .map_err(|e| format!("line {stmt_line}: {e}"))?)
+                                .clone(),
+                            )
+                        } else {
+                            Val::Mesh(m)
+                        }
+                    }
+                    Val::Num(n) => {
+                        if !name.starts_with('_') && n.is_finite() {
+                            self.scene.set_scalar(name.clone(), n);
+                        }
+                        Val::Num(n)
+                    }
+                    other => other,
+                };
+                self.vars.insert(name, stored_val);
                 return Ok(());
             }
         }
@@ -523,9 +627,132 @@ impl<'a> Parser<'a> {
         // If a standalone expression evaluates to a mesh and scene has no parts yet, keep it as "result"
         if let Val::Mesh(m) = val {
             if self.scene.part_names().is_empty() {
-                self.scene.set_part("result", m).map_err(|e| e.to_string())?;
+                self.scene
+                    .set_part("result", m)
+                    .map_err(|e| format!("line {stmt_line}: {e}"))?;
             }
         }
+        Ok(())
+    }
+
+    fn parse_def_stmt(&mut self) -> Result<(), String> {
+        let def_line = self.line();
+        self.bump(); // 'def'
+        let macro_name = match self.bump() {
+            Tok::Ident(s) => s,
+            other => {
+                return Err(format!(
+                    "line {def_line}: expected macro name after 'def', got {}",
+                    other.describe()
+                ))
+            }
+        };
+        if is_builtin_name(&macro_name) {
+            return Err(format!("line {def_line}: cannot redefine built-in '{macro_name}'"));
+        }
+        self.expect(&Tok::LParen)?;
+        let mut params: Vec<MacroParam> = Vec::new();
+        let mut seen_default = false;
+        while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
+            let p_line = self.line();
+            let pname = match self.bump() {
+                Tok::Ident(s) => s,
+                other => {
+                    return Err(format!(
+                        "line {p_line}: expected parameter name in macro '{macro_name}', got {}",
+                        other.describe()
+                    ))
+                }
+            };
+            if params.iter().any(|p| p.name == pname) {
+                return Err(format!(
+                    "line {p_line}: duplicate parameter '{pname}' in macro '{macro_name}'"
+                ));
+            }
+            let default_range = if matches!(self.peek(), Tok::Eq) {
+                self.bump(); // '='
+                let d_start = self.pos;
+                let mut p_depth = 0usize;
+                let mut b_depth = 0usize;
+                while !matches!(self.peek(), Tok::Eof) {
+                    if p_depth == 0 && b_depth == 0 && matches!(self.peek(), Tok::Comma | Tok::RParen) {
+                        break;
+                    }
+                    match self.peek() {
+                        Tok::LParen => p_depth += 1,
+                        Tok::RParen => p_depth = p_depth.saturating_sub(1),
+                        Tok::LBracket => b_depth += 1,
+                        Tok::RBracket => b_depth = b_depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    self.bump();
+                }
+                let d_end = self.pos;
+                if d_start == d_end {
+                    return Err(format!(
+                        "line {p_line}: missing default expression for parameter '{pname}' in macro '{macro_name}'"
+                    ));
+                }
+                seen_default = true;
+                Some((d_start, d_end))
+            } else {
+                if seen_default {
+                    return Err(format!(
+                        "line {p_line}: non-default parameter '{pname}' follows default parameter in macro '{macro_name}'"
+                    ));
+                }
+                None
+            };
+            params.push(MacroParam {
+                name: pname,
+                default_range,
+            });
+            if matches!(self.peek(), Tok::Comma) {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        self.expect(&Tok::RParen)?;
+        self.expect(&Tok::Eq)?;
+        let body_start = self.pos;
+        let mut p_depth = 0usize;
+        let mut b_depth = 0usize;
+        while !matches!(self.peek(), Tok::Newline | Tok::Eof) {
+            match self.peek() {
+                Tok::LParen => p_depth += 1,
+                Tok::RParen => {
+                    if p_depth == 0 {
+                        return Err(format!("line {}: unmatched ')' in macro '{macro_name}'", self.line()));
+                    }
+                    p_depth -= 1;
+                }
+                Tok::LBracket => b_depth += 1,
+                Tok::RBracket => {
+                    if b_depth == 0 {
+                        return Err(format!("line {}: unmatched ']' in macro '{macro_name}'", self.line()));
+                    }
+                    b_depth -= 1;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+        if p_depth != 0 || b_depth != 0 {
+            return Err(format!("line {def_line}: unclosed delimiter in macro '{macro_name}'"));
+        }
+        let body_end = self.pos;
+        if body_start == body_end {
+            return Err(format!("line {def_line}: macro '{macro_name}' requires a body expression after '='"));
+        }
+        self.macros.insert(
+            macro_name,
+            MacroDef {
+                params,
+                body_start,
+                body_end,
+            },
+        );
         Ok(())
     }
 
@@ -538,7 +765,7 @@ impl<'a> Parser<'a> {
                 let line = self.line();
                 let op_name = match self.bump() {
                     Tok::Ident(s) => s,
-                    other => return Err(format!("line {line}: expected op name after '|', got {other:?}")),
+                    other => return Err(format!("line {line}: expected op name after '|', got {}", other.describe())),
                 };
                 let (pos_args, kw_args) = self.parse_call_args()?;
                 let base = cur.as_mesh(&format!("line {line}: pipe into '{op_name}'"))?;
@@ -554,12 +781,14 @@ impl<'a> Parser<'a> {
     fn parse_add(&mut self) -> Result<Val, String> {
         let mut lhs = self.parse_mul()?;
         while matches!(self.peek(), Tok::Plus | Tok::Minus) {
+            let line = self.line();
             let op = self.bump();
             let rhs = self.parse_mul()?;
-            let a = lhs.as_num("arithmetic")?;
-            let b = rhs.as_num("arithmetic")?;
+            let ctx = format!("line {line}: arithmetic");
+            let a = lhs.as_num(&ctx)?;
+            let b = rhs.as_num(&ctx)?;
             let r = if op == Tok::Plus { a + b } else { a - b };
-            lhs = Val::Num(check_finite(r, "arithmetic")?);
+            lhs = Val::Num(check_finite(r, &ctx)?);
         }
         Ok(lhs)
     }
@@ -567,12 +796,14 @@ impl<'a> Parser<'a> {
     fn parse_mul(&mut self) -> Result<Val, String> {
         let mut lhs = self.parse_unary()?;
         while matches!(self.peek(), Tok::Star | Tok::Slash) {
+            let line = self.line();
             let op = self.bump();
             let rhs = self.parse_unary()?;
-            let a = lhs.as_num("arithmetic")?;
-            let b = rhs.as_num("arithmetic")?;
+            let ctx = format!("line {line}: arithmetic");
+            let a = lhs.as_num(&ctx)?;
+            let b = rhs.as_num(&ctx)?;
             let r = if op == Tok::Star { a * b } else { a / b };
-            lhs = Val::Num(check_finite(r, "arithmetic")?);
+            lhs = Val::Num(check_finite(r, &ctx)?);
         }
         Ok(lhs)
     }
@@ -580,9 +811,10 @@ impl<'a> Parser<'a> {
     fn parse_unary(&mut self) -> Result<Val, String> {
         self.enter()?;
         let res = if matches!(self.peek(), Tok::Minus) {
+            let line = self.line();
             self.bump();
             let v = self.parse_unary()?;
-            Ok(Val::Num(-v.as_num("unary '-'")?))
+            Ok(Val::Num(-v.as_num(&format!("line {line}: unary '-'"))?))
         } else if matches!(self.peek(), Tok::Plus) {
             self.bump();
             self.parse_unary()
@@ -621,6 +853,9 @@ impl<'a> Parser<'a> {
                 }
             }
             Tok::LBracket => {
+                if let Some(for_pos) = self.find_list_comp_for() {
+                    return self.parse_list_comp(self.pos, for_pos, line);
+                }
                 let mut items = Vec::new();
                 while !matches!(self.peek(), Tok::RBracket | Tok::Eof) {
                     items.push(self.parse_pipe()?);
@@ -635,8 +870,8 @@ impl<'a> Parser<'a> {
             }
             Tok::Ident(id) => {
                 if matches!(self.peek(), Tok::LParen) {
-                    let (pos_args, kw_args) = self.parse_call_args()?;
-                    return self.eval_call(&id, pos_args, kw_args, line);
+                    let (pos_args, kw_args, arg_names) = self.parse_call_args_named()?;
+                    return self.eval_call(&id, pos_args, kw_args, &arg_names, line);
                 }
                 match id.as_str() {
                     "true" | "True" => Ok(Val::Bool(true)),
@@ -676,31 +911,300 @@ impl<'a> Parser<'a> {
                         ) {
                             Ok(Val::Str(id))
                         } else {
-                            Err(format!("line {line}: unknown identifier '{id}'"))
+                            let mut candidates: Vec<String> = self.vars.keys().cloned().collect();
+                            for p in self.scene.part_names() {
+                                if !self.vars.contains_key(&p) {
+                                    candidates.push(p);
+                                }
+                            }
+                            let lower = id.to_lowercase();
+                            let best = candidates
+                                .iter()
+                                .map(|k| (edit_distance(&lower, &k.to_lowercase()), k.as_str()))
+                                .min();
+                            let hint = match best {
+                                Some((d, k)) if d <= 2.max(id.len() / 3) => format!(" (did you mean '{k}'?)"),
+                                _ => String::new(),
+                            };
+                            Err(format!("line {line}: unknown identifier '{id}'{hint}"))
                         }
                     }
                 }
             }
-            other => Err(format!("line {line}: unexpected token {other:?}")),
+            other => Err(format!("line {line}: unexpected {}", other.describe())),
         }
     }
 
+    /// Look ahead from just after `[` for a top-level `for` keyword before any depth-0 `,` or `]`.
+    fn find_list_comp_for(&self) -> Option<usize> {
+        let mut k = self.pos;
+        let mut p_depth = 0usize;
+        let mut b_depth = 0usize;
+        while k < self.toks.len() {
+            match &self.toks[k].0 {
+                Tok::Eof => return None,
+                Tok::LParen => p_depth += 1,
+                Tok::RParen => p_depth = p_depth.saturating_sub(1),
+                Tok::LBracket => b_depth += 1,
+                Tok::RBracket => {
+                    if b_depth == 0 && p_depth == 0 {
+                        return None;
+                    }
+                    b_depth = b_depth.saturating_sub(1);
+                }
+                Tok::Comma if p_depth == 0 && b_depth == 0 => return None,
+                Tok::Ident(s) if p_depth == 0 && b_depth == 0 && s == "for" => return Some(k),
+                _ => {}
+            }
+            k += 1;
+        }
+        None
+    }
+
+    fn parse_list_comp(&mut self, body_start: usize, for_pos: usize, line: usize) -> Result<Val, String> {
+        let ctx = format!("line {line}: list comprehension");
+        if body_start == for_pos {
+            return Err(format!("{ctx}: missing expression before 'for'"));
+        }
+        self.pos = for_pos + 1; // past 'for'
+        let var_name = match self.bump() {
+            Tok::Ident(s) if !matches!(s.as_str(), "for" | "in" | "def") => s,
+            other => {
+                return Err(format!(
+                    "{ctx}: expected loop variable name after 'for', got {}",
+                    other.describe()
+                ))
+            }
+        };
+        match self.bump() {
+            Tok::Ident(ref s) if s == "in" => {}
+            other => return Err(format!("{ctx}: expected 'in' after '{var_name}', got {}", other.describe())),
+        }
+        match self.bump() {
+            Tok::Ident(ref s) if s == "range" => {}
+            other => return Err(format!("{ctx}: expected 'range(...)' after 'in', got {}", other.describe())),
+        }
+        let (r_pos, r_kw) = self.parse_call_args()?;
+        if !r_kw.is_empty() {
+            return Err(format!("{ctx}: range() accepts positional arguments only"));
+        }
+        let (start, stop, step) = match r_pos.len() {
+            1 => (0i64, whole_int(r_pos[0].as_num(&ctx)?, &ctx)?, 1i64),
+            2 => (
+                whole_int(r_pos[0].as_num(&ctx)?, &ctx)?,
+                whole_int(r_pos[1].as_num(&ctx)?, &ctx)?,
+                1i64,
+            ),
+            3 => (
+                whole_int(r_pos[0].as_num(&ctx)?, &ctx)?,
+                whole_int(r_pos[1].as_num(&ctx)?, &ctx)?,
+                whole_int(r_pos[2].as_num(&ctx)?, &ctx)?,
+            ),
+            n => return Err(format!("{ctx}: range() takes 1 to 3 arguments, got {n}")),
+        };
+        if step == 0 {
+            return Err(format!("{ctx}: range() step must not be 0"));
+        }
+        self.expect(&Tok::RBracket)?;
+        let after_bracket = self.pos;
+
+        let count_i64: i64 = if step > 0 {
+            if stop <= start {
+                0
+            } else {
+                (stop - start + step - 1) / step
+            }
+        } else if stop >= start {
+            0
+        } else {
+            (start - stop + (-step) - 1) / (-step)
+        };
+        if count_i64 as usize > MAX_COMP_ITERS {
+            return Err(format!(
+                "{ctx}: range count ({count_i64}) exceeds limit ({MAX_COMP_ITERS})"
+            ));
+        }
+        let count = count_i64 as usize;
+
+        let prev_var = self.vars.get(&var_name).cloned();
+        let eval_res: Result<Vec<Val>, String> = (|| {
+            let mut out = Vec::with_capacity(count);
+            for idx in 0..count {
+                self.comp_steps += 1;
+                if self.comp_steps > MAX_TOTAL_COMP_STEPS {
+                    return Err(format!(
+                        "{ctx}: total list comprehension iterations exceed limit ({MAX_TOTAL_COMP_STEPS})"
+                    ));
+                }
+                let cur_val = start + (idx as i64) * step;
+                self.vars.insert(var_name.clone(), Val::Num(cur_val as f64));
+                self.pos = body_start;
+                let item = self.parse_pipe()?;
+                if self.pos != for_pos {
+                    return Err(format!(
+                        "line {}: unexpected {} before 'for' in list comprehension",
+                        self.line(),
+                        self.peek().describe()
+                    ));
+                }
+                out.push(item);
+            }
+            Ok(out)
+        })();
+
+        match prev_var {
+            Some(v) => {
+                self.vars.insert(var_name, v);
+            }
+            None => {
+                self.vars.remove(&var_name);
+            }
+        }
+        self.pos = after_bracket;
+        Ok(Val::List(eval_res?))
+    }
+
+    fn eval_macro_call(
+        &mut self,
+        name: &str,
+        mdef: MacroDef,
+        pos: Vec<Val>,
+        kw: HashMap<String, Val>,
+        line: usize,
+    ) -> Result<Val, String> {
+        let ctx = format!("line {line}: {name}()");
+        if self.macro_depth >= MAX_MACRO_DEPTH {
+            return Err(format!("{ctx}: macro call depth exceeds limit ({MAX_MACRO_DEPTH})"));
+        }
+        self.macro_calls += 1;
+        if self.macro_calls > MAX_MACRO_CALLS {
+            return Err(format!("{ctx}: total macro calls exceed limit ({MAX_MACRO_CALLS})"));
+        }
+        if pos.len() > mdef.params.len() {
+            return Err(format!(
+                "{ctx}: takes at most {} positional argument(s), got {}",
+                mdef.params.len(),
+                pos.len()
+            ));
+        }
+        let param_names: Vec<&str> = mdef.params.iter().map(|p| p.name.as_str()).collect();
+        check_allowed_kwargs(&kw, &param_names, &ctx)?;
+        for (i, p) in mdef.params.iter().enumerate() {
+            if i < pos.len() && kw.contains_key(&p.name) {
+                return Err(format!(
+                    "{ctx}: parameter '{}' passed both positionally and by keyword",
+                    p.name
+                ));
+            }
+        }
+
+        let saved_pos = self.pos;
+        self.macro_depth += 1;
+        let mut shadowed: Vec<(String, Option<Val>)> = Vec::with_capacity(mdef.params.len());
+
+        let result: Result<Val, String> = (|| {
+            for (i, param) in mdef.params.iter().enumerate() {
+                let val = if i < pos.len() {
+                    pos[i].clone()
+                } else if let Some(v) = kw.get(&param.name) {
+                    v.clone()
+                } else if let Some((d_start, d_end)) = param.default_range {
+                    self.pos = d_start;
+                    let v = self.parse_pipe()?;
+                    if self.pos != d_end {
+                        return Err(format!(
+                            "line {}: unexpected {} in default value for parameter '{}'",
+                            self.line(),
+                            self.peek().describe(),
+                            param.name
+                        ));
+                    }
+                    v
+                } else {
+                    return Err(format!("{ctx}: missing required argument '{}'", param.name));
+                };
+                let old = self.vars.insert(param.name.clone(), val);
+                shadowed.push((param.name.clone(), old));
+            }
+            self.pos = mdef.body_start;
+            let val = self.parse_pipe()?;
+            if self.pos != mdef.body_end {
+                return Err(format!(
+                    "line {}: unexpected {} in body of macro '{name}'",
+                    self.line(),
+                    self.peek().describe()
+                ));
+            }
+            Ok(val)
+        })();
+
+        for (pname, old) in shadowed.into_iter().rev() {
+            match old {
+                Some(v) => {
+                    self.vars.insert(pname, v);
+                }
+                None => {
+                    self.vars.remove(&pname);
+                }
+            }
+        }
+        self.pos = saved_pos;
+        self.macro_depth = self.macro_depth.saturating_sub(1);
+        result
+    }
+
     fn parse_call_args(&mut self) -> Result<(Vec<Val>, HashMap<String, Val>), String> {
+        let (pos, kw, _) = self.parse_call_args_named()?;
+        Ok((pos, kw))
+    }
+
+    fn parse_call_args_named(&mut self) -> Result<(Vec<Val>, HashMap<String, Val>, ArgNames), String> {
         self.expect(&Tok::LParen)?;
         let mut pos_args = Vec::new();
         let mut kw_args = HashMap::new();
+        let mut names = ArgNames::default();
         while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
             if let Tok::Ident(k) = self.peek().clone() {
                 if self.pos + 1 < self.toks.len() && matches!(self.toks[self.pos + 1].0, Tok::Eq) {
                     self.bump();
                     self.bump();
+                    let arg_start = self.pos;
                     let v = self.parse_pipe()?;
+                    if self.pos == arg_start + 1 {
+                        if let Tok::Ident(ref id) = self.toks[arg_start].0 {
+                            names.kw.insert(k.clone(), id.clone());
+                        }
+                    }
                     kw_args.insert(k, v);
                 } else {
-                    pos_args.push(self.parse_pipe()?);
+                    let arg_start = self.pos;
+                    let v = self.parse_pipe()?;
+                    let arg_name = if self.pos == arg_start + 1 {
+                        if let Tok::Ident(ref id) = self.toks[arg_start].0 {
+                            Some(id.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    pos_args.push(v);
+                    names.pos.push(arg_name);
                 }
             } else {
-                pos_args.push(self.parse_pipe()?);
+                let arg_start = self.pos;
+                let v = self.parse_pipe()?;
+                let arg_name = if self.pos == arg_start + 1 {
+                    if let Tok::Ident(ref id) = self.toks[arg_start].0 {
+                        Some(id.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                pos_args.push(v);
+                names.pos.push(arg_name);
             }
             if matches!(self.peek(), Tok::Comma) {
                 self.bump();
@@ -709,7 +1213,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&Tok::RParen)?;
-        Ok((pos_args, kw_args))
+        Ok((pos_args, kw_args, names))
     }
 
     fn eval_call(
@@ -717,8 +1221,12 @@ impl<'a> Parser<'a> {
         name: &str,
         pos: Vec<Val>,
         kw: HashMap<String, Val>,
+        arg_names: &ArgNames,
         line: usize,
     ) -> Result<Val, String> {
+        if let Some(mdef) = self.macros.get(name).cloned() {
+            return self.eval_macro_call(name, mdef, pos, kw, line);
+        }
         let ctx = format!("line {line}: {name}()");
         if let Some(allowed) = allowed_call_kwargs(name) {
             check_allowed_kwargs(&kw, allowed, &ctx)?;
@@ -747,8 +1255,15 @@ impl<'a> Parser<'a> {
             "sqrt" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.sqrt(), "sqrt")?)),
             "sin" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.sin(), "sin")?)),
             "cos" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.cos(), "cos")?)),
+            "tan" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.tan(), "tan")?)),
             "asin" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.asin(), "asin")?)),
             "acos" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.acos(), "acos")?)),
+            "atan" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.atan(), "atan")?)),
+            "atan2" => {
+                let y = get_num(0, "y", None)?;
+                let x = get_num(1, "x", None)?;
+                return Ok(Val::Num(check_finite(y.atan2(x), "atan2")?));
+            }
             "abs" => return Ok(Val::Num(get_num(0, "x", None)?.abs())),
             "deg" => return Ok(Val::Num(get_num(0, "x", None)?.to_degrees())),
             "rad" => return Ok(Val::Num(get_num(0, "x", None)?.to_radians())),
@@ -775,17 +1290,37 @@ impl<'a> Parser<'a> {
                 return Ok(Val::List(pts.into_iter().map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)])).collect()));
             }
             "clearance" => {
-                let ma = pos.first().or_else(|| kw.get("a")).ok_or(format!("{ctx}: missing part a"))?.as_mesh(&ctx)?;
-                let mb = pos.get(1).or_else(|| kw.get("b")).ok_or(format!("{ctx}: missing part b"))?.as_mesh(&ctx)?;
+                let (ma, a_name) = if let Some(v) = pos.first() {
+                    (v.as_mesh(&ctx)?, arg_names.pos.first().and_then(|o| o.as_deref()).unwrap_or("a"))
+                } else if let Some(v) = kw.get("a") {
+                    (v.as_mesh(&ctx)?, arg_names.kw.get("a").map(String::as_str).unwrap_or("a"))
+                } else {
+                    return Err(format!("{ctx}: missing part a"));
+                };
+                let (mb, b_name) = if let Some(v) = pos.get(1) {
+                    (v.as_mesh(&ctx)?, arg_names.pos.get(1).and_then(|o| o.as_deref()).unwrap_or("b"))
+                } else if let Some(v) = kw.get("b") {
+                    (v.as_mesh(&ctx)?, arg_names.kw.get("b").map(String::as_str).unwrap_or("b"))
+                } else {
+                    return Err(format!("{ctx}: missing part b"));
+                };
                 let rep = forma_core::spatial::clearance(&ma, &mb);
-                self.scene.push_note(rep.summary("a", "b"));
+                self.scene.push_note(rep.summary(a_name, b_name));
                 return Ok(Val::Num(rep.min_distance));
             }
             "section" => {
-                let m = pos.first().or_else(|| kw.get("part")).ok_or(format!("{ctx}: missing part"))?.as_mesh(&ctx)?;
+                let (m, part_name) = if let Some(v) = pos.first() {
+                    (v.as_mesh(&ctx)?, arg_names.pos.first().and_then(|o| o.as_deref()).unwrap_or("part"))
+                } else if let Some(v) = kw.get("part") {
+                    (v.as_mesh(&ctx)?, arg_names.kw.get("part").map(String::as_str).unwrap_or("part"))
+                } else if let Some(v) = kw.get("p") {
+                    (v.as_mesh(&ctx)?, arg_names.kw.get("p").map(String::as_str).unwrap_or("part"))
+                } else {
+                    return Err(format!("{ctx}: missing part"));
+                };
                 let z = get_num(1, "z", Some(0.0))?;
                 let rep = forma_core::spatial::section_z(&m, z);
-                self.scene.push_note(rep.summary("part"));
+                self.scene.push_note(rep.summary(part_name));
                 return Ok(Val::Num(rep.area));
             }
             "checkpoint" => {
@@ -796,6 +1331,10 @@ impl<'a> Parser<'a> {
             "rollback" => {
                 let tag = pos.first().or_else(|| kw.get("name")).or_else(|| kw.get("tag")).ok_or(format!("{ctx}: missing tag"))?.as_str(&ctx)?;
                 self.scene.rollback(tag).map_err(|e| format!("{ctx}: {e}"))?;
+                self.vars.clear();
+                for (k, &v) in self.scene.scalars() {
+                    self.vars.insert(k.clone(), Val::Num(v));
+                }
                 return Ok(Val::Bool(true));
             }
             "units" | "unit" => {
@@ -805,11 +1344,21 @@ impl<'a> Parser<'a> {
             }
             "undo" => {
                 self.scene.undo().map_err(|e| format!("{ctx}: {e}"))?;
+                self.vars.clear();
+                for (k, &v) in self.scene.scalars() {
+                    self.vars.insert(k.clone(), Val::Num(v));
+                }
                 return Ok(Val::Bool(true));
             }
             "del" | "remove" => {
-                let target = pos.first().or_else(|| kw.get("name")).ok_or(format!("{ctx}: missing part name"))?.as_str(&ctx)?;
+                let target = pos
+                    .first()
+                    .or_else(|| kw.get("name"))
+                    .or_else(|| kw.get("tag"))
+                    .ok_or(format!("{ctx}: missing part name"))?
+                    .as_str(&ctx)?;
                 self.scene.remove_part(target).map_err(|e| format!("{ctx}: {e}"))?;
+                self.vars.remove(target);
                 return Ok(Val::Bool(true));
             }
             // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
@@ -1014,8 +1563,8 @@ impl<'a> Parser<'a> {
                 forma_core::primitives::make_loft(&sections, segs, op_id).map_err(|e| format!("{ctx}: {e}"))?
             }
             "thread" | "helix" => {
-                let r_min = get_num_any(0, &["r_minor", "r_min", "r_in", "r"], None)?;
-                let r_maj = get_num_any(1, &["r_major", "r_maj", "r_out"], Some(r_min * 1.15))?;
+                let r_min = get_num_any(0, &["r_minor", "r_min", "r_in", "r0", "r"], None)?;
+                let r_maj = get_num_any(1, &["r_major", "r_maj", "r_out", "r1"], Some(r_min * 1.15))?;
                 let pitch = get_num_any(2, &["pitch", "p"], Some(r_min * 0.3))?;
                 let turns = get_num_any(3, &["turns", "n"], Some(4.0))?;
                 let segs = whole_count(get_num_any(4, &["segs", "segments"], Some(28.0))?, &ctx)?;
@@ -1056,6 +1605,15 @@ impl<'a> Parser<'a> {
                 forma_core::primitives::make_text_3d(txt, h, d, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
+            "gear" => {
+                let teeth = whole_count(get_num_any(0, &["teeth", "z", "n"], None)?, &ctx)?;
+                let module = get_num_any(1, &["module", "m"], Some(1.0))?;
+                let h = get_num_any(2, &["h", "height"], Some(1.0))?;
+                let pa = get_num_any(3, &["pressure_angle", "pa"], Some(20.0))?;
+                let bore = get_num_any(4, &["bore", "bore_r"], Some(0.0))?;
+                forma_core::primitives::make_gear(teeth, module, h, pa, bore, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
             "load" | "import" => {
                 let path_or_key = kw
                     .get("path")
@@ -1094,28 +1652,48 @@ impl<'a> Parser<'a> {
                     mesh.translate(pts[0]);
                 } else if pts.len() > 1 {
                     let base = mesh;
+                    let base_bb = base.aabb();
                     let mut combined = PolyMesh::new();
+                    let mut inst_bbs: Vec<Aabb> = Vec::with_capacity(pts.len());
                     for p in pts {
                         let mut inst = base.clone();
                         inst.translate(p);
+                        let ibb = if base_bb.is_valid() {
+                            Aabb {
+                                min: base_bb.min + p,
+                                max: base_bb.max + p,
+                            }
+                        } else {
+                            inst.aabb()
+                        };
                         if combined.faces.is_empty() {
                             combined = inst;
-                        } else if combined.aabb().overlaps(&inst.aabb(), 1e-5) {
+                        } else if inst_bbs.iter().any(|b| b.overlaps(&ibb, 1e-5)) {
                             combined = forma_core::boolean::boolean_op(&combined, &inst, BoolOp::Union, None, op_id)
                                 .map_err(|e| format!("{ctx}: {e}"))?;
                         } else {
                             combined.append_mesh(&inst);
                         }
+                        if self.scene.max_faces_per_part > 0 && combined.faces.len() > self.scene.max_faces_per_part {
+                            return Err(format!(
+                                "{ctx}: at=[...] exceeded face limit ({} > {})",
+                                combined.faces.len(),
+                                self.scene.max_faces_per_part
+                            ));
+                        }
+                        inst_bbs.push(ibb);
                     }
                     mesh = combined;
                 }
             }
         }
-        if let Some(z0v) = kw.get("z0") {
-            let z0 = z0v.as_num(&ctx)?;
-            let bb = mesh.aabb();
-            if bb.is_valid() {
-                mesh.translate(Vec3::new(0.0, 0.0, z0 - bb.min.z));
+        if name != "extrude2d" {
+            if let Some(z0v) = kw.get("z0") {
+                let z0 = z0v.as_num(&ctx)?;
+                let bb = mesh.aabb();
+                if bb.is_valid() {
+                    mesh.translate(Vec3::new(0.0, 0.0, z0 - bb.min.z));
+                }
             }
         }
         Ok(Val::Mesh(mesh))
@@ -1255,12 +1833,28 @@ impl<'a> Parser<'a> {
                     match cv {
                         Val::Bool(true) => Some(55.0),
                         Val::Bool(false) => None,
-                        Val::Num(deg) if *deg > 0.0 => Some(*deg),
-                        _ => None,
+                        Val::Num(deg) if deg.is_finite() && *deg > 0.0 => Some(*deg),
+                        Val::Num(deg) if deg.is_finite() && *deg <= 0.0 => None,
+                        _ => {
+                            return Err(format!(
+                                "{ctx}: invalid crease value (expected bool or finite angle in degrees)"
+                            ))
+                        }
                     }
                 } else {
                     None
                 };
+                let eff_lv = lv.min(4);
+                if self.scene.max_faces_per_part > 0 && eff_lv > 0 {
+                    let corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
+                    let est_faces = corners.saturating_mul(4usize.saturating_pow((eff_lv - 1) as u32));
+                    if est_faces > self.scene.max_faces_per_part {
+                        return Err(format!(
+                            "{ctx}: subsurf({lv}) would produce ~{est_faces} faces, exceeding max_faces_per_part ({})",
+                            self.scene.max_faces_per_part
+                        ));
+                    }
+                }
                 Ok(forma_core::ops::subsurf_catmull_clark_creased(&mesh, lv, crease_deg, op_id))
             }
             "move" | "translate" => {
@@ -1373,7 +1967,7 @@ impl<'a> Parser<'a> {
                 let cnt = whole_count(kw.get("count").or_else(|| kw.get("n")).or_else(|| pos.first()).ok_or(format!("{ctx}: missing count"))?.as_num(&ctx)?, &ctx)?;
                 let step = kw.get("step").or_else(|| pos.get(1)).ok_or(format!("{ctx}: missing step (dx,dy,dz)"))?.as_vec3(&ctx)?;
                 let u = kw.get("union").or_else(|| pos.get(2)).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true);
-                forma_core::ops::array_linear(&mesh, cnt, step, u, op_id).map_err(|e| format!("{ctx}: {e}"))
+                forma_core::ops::array_linear_bounded(&mesh, cnt, step, u, self.scene.max_faces_per_part, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
             "pattern_radial" | "radial" => {
                 let cnt = whole_count(kw.get("count").or_else(|| kw.get("n")).or_else(|| pos.first()).ok_or(format!("{ctx}: missing count"))?.as_num(&ctx)?, &ctx)?;
@@ -1383,13 +1977,12 @@ impl<'a> Parser<'a> {
                     None => (None, None),
                 };
                 let radius = kw.get("r").or_else(|| kw.get("radius")).or(pos_r).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
-                let axis = kw
-                    .get("axis")
-                    .and_then(|v| v.as_str(&ctx).ok())
-                    .and_then(|s| s.chars().next())
-                    .unwrap_or('z');
+                let axis = match kw.get("axis") {
+                    Some(v) => v.as_str(&ctx)?.chars().next().unwrap_or('z'),
+                    None => 'z',
+                };
                 let u = kw.get("union").or(pos_u).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true);
-                forma_core::ops::array_radial_ex(&mesh, cnt, radius, axis, u, op_id).map_err(|e| format!("{ctx}: {e}"))
+                forma_core::ops::array_radial_ex_bounded(&mesh, cnt, radius, axis, u, self.scene.max_faces_per_part, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
             "decimate" | "lod" => {
                 let ratio = kw.get("ratio").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.5);
@@ -1527,13 +2120,21 @@ impl<'a> Parser<'a> {
 
 pub fn eval_pipe(scene: &mut Scene, src: &str) -> Result<(), String> {
     let toks = tokenize(src)?;
+    let mut vars = HashMap::new();
+    for (k, &v) in scene.scalars() {
+        vars.insert(k.clone(), Val::Num(v));
+    }
     let mut p = Parser {
         toks,
         pos: 0,
         depth: 0,
         stmts: 0,
+        comp_steps: 0,
+        macro_depth: 0,
+        macro_calls: 0,
         scene,
-        vars: HashMap::new(),
+        vars,
+        macros: HashMap::new(),
     };
     p.run()
 }

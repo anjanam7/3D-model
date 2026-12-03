@@ -324,7 +324,10 @@ pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
     let tris_a = mesh_tris(a);
     let tris_b = mesh_tris(b);
     let (d2, pa, pb) = closest_surfaces(&tris_a, &tris_b, &bbb);
-    let intersecting = d2 < 1e-10 || (d2.is_finite() && bba.overlaps(&bbb, 0.0)
+    let scale = bba.size().len().max(bbb.size().len()).max(1e-12);
+    let contact_eps = (1e-5 * scale).min(1e-5);
+    let contact_eps2 = contact_eps * contact_eps;
+    let intersecting = d2 < contact_eps2 || (d2.is_finite() && bba.overlaps(&bbb, 0.0)
         && (has_contained_component(a, &tris_b, &bbb) || has_contained_component(b, &tris_a, &bba)));
     ClearanceReport {
         min_distance: if intersecting { 0.0 } else { d2.sqrt() },
@@ -337,8 +340,8 @@ pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
 
 /// Exact 2D horizontal cross-section query at elevation `Z = z`.
 pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
-    // Slightly nudge z by 1e-7 if needed? No — use exact half-open [z, +inf) classification
-    // so horizontal triangles at exact z don't double-count edges!
+    // Use exact half-open [z, +inf) vertex classification so horizontal faces at exact z
+    // do not double-count cross-section edges.
     let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::new();
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;

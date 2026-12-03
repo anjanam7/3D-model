@@ -637,8 +637,9 @@ impl PolyMesh {
     }
 
     pub fn rotate_deg(&mut self, rx: f64, ry: f64, rz: f64) {
+        let m = Vec3::euler_xyz_deg_matrix(rx, ry, rz);
         for v in &mut self.verts {
-            *v = v.rotate_euler_xyz_deg(rx, ry, rz);
+            *v = v.mul_mat3(&m);
         }
         if let Some(s) = &mut self.skin {
             s.transform(&crate::skin::affine_of(|p| p.rotate_euler_xyz_deg(rx, ry, rz)));
@@ -648,7 +649,9 @@ impl PolyMesh {
     pub fn flip_winding(&mut self) {
         for f in &mut self.faces {
             f.verts.reverse();
-            f.uvs.reverse();
+            if f.uvs.len() == f.verts.len() {
+                f.uvs.reverse();
+            }
         }
     }
 
@@ -723,20 +726,31 @@ impl PolyMesh {
         self.verts = new_verts;
         let mut clean_faces: Vec<Face> = Vec::with_capacity(self.faces.len());
         for mut f in self.faces.drain(..) {
+            let has_uvs = f.uvs.len() == f.verts.len();
             let mut dedup: SmallVec<[usize; 4]> = SmallVec::new();
-            for &vi in &f.verts {
+            let mut dedup_uvs: Vec<[f32; 2]> = Vec::with_capacity(f.uvs.len());
+            for (idx, &vi) in f.verts.iter().enumerate() {
                 let nvi = remap[vi];
                 if dedup.last().copied() != Some(nvi) {
                     dedup.push(nvi);
+                    if has_uvs {
+                        dedup_uvs.push(f.uvs[idx]);
+                    }
                 }
             }
             if dedup.len() > 1 && dedup.first() == dedup.last() {
                 dedup.pop();
+                if has_uvs {
+                    dedup_uvs.pop();
+                }
             }
             if dedup.len() < 3 {
                 continue;
             }
             f.verts = dedup;
+            if has_uvs {
+                f.uvs = dedup_uvs;
+            }
             let v0 = self.verts[f.verts[0]];
             let mut area2 = Vec3::ZERO;
             for k in 1..(f.verts.len() - 1) {

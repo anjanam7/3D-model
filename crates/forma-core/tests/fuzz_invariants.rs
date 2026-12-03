@@ -511,11 +511,20 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
     use std::time::Duration;
     let chains: u64 = std::env::var("FORMA_FUZZ_CHAINS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
     let first: u64 = std::env::var("FORMA_FUZZ_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    struct PanicHookGuard(Option<Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>>);
+    impl Drop for PanicHookGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.take() {
+                std::panic::set_hook(prev);
+            }
+        }
+    }
+    let _hook_guard = PanicHookGuard(Some(std::panic::take_hook()));
+    std::panic::set_hook(Box::new(|_| {}));
+
     // Chains run on a worker so a hang is reported with its seed instead of stalling the suite.
     let (tx, rx) = mpsc::channel::<(u64, Option<Result<(), String>>)>();
     std::thread::spawn(move || {
-        let quiet = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
         for seed in first..first + chains {
             let _ = tx.send((seed, None));
             let res = std::panic::catch_unwind(|| run_chain(seed)).unwrap_or_else(|p| {
@@ -524,7 +533,6 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
             });
             let _ = tx.send((seed, Some(res)));
         }
-        std::panic::set_hook(quiet);
     });
     let mut failures: Vec<String> = Vec::new();
     let mut finished = 0u64;
@@ -550,8 +558,8 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
             }
             Err(_) => {
                 // The worker silences the panic hook, so print before panicking.
-                eprintln!("chain seed {current} did not finish within 20 s (hang); failures so far: {failures:#?}");
-                panic!("chain seed {current} did not finish within 20 s (hang)");
+                eprintln!("chain seed {current} did not finish within {limit} s (hang); failures so far: {failures:#?}");
+                panic!("chain seed {current} did not finish within {limit} s (hang)");
             }
         }
     }
@@ -560,7 +568,8 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
         eprintln!("FUZZ FAILURE: {f}");
     }
     assert!(failures.is_empty(), "{} of {chains} chains failed:\n{}", failures.len(), failures.join("\n"));
-    assert!(slowest.0 < 10.0, "chain seed {} took {:.1}s", slowest.1, slowest.0);
+    let max_chain_s = if cfg!(debug_assertions) { 25.0 } else { 10.0 };
+    assert!(slowest.0 < max_chain_s, "chain seed {} took {:.1}s (limit {max_chain_s:.0}s)", slowest.1, slowest.0);
 }
 
 /// Same script, byte-identical exports in every format: across repeated runs (every HashMap gets

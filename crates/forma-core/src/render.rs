@@ -63,10 +63,10 @@ impl Framebuffer {
         vp: (i32, i32, i32, i32), // (x0, y0, x1, y1)
     ) {
         let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
-        if area.abs() < 1e-4 {
+        let abs_area = area.abs();
+        if abs_area < 1e-4 {
             return;
         }
-        let inv_area = 1.0 / area;
 
         let min_x = p0[0].min(p1[0]).min(p2[0]).floor() as i32;
         let max_x = p0[0].max(p1[0]).max(p2[0]).ceil() as i32;
@@ -81,8 +81,8 @@ impl Framebuffer {
             return;
         }
 
-        let sign = if area > 0.0 { 1.0 } else { -1.0 };
-        let inv_area_s = inv_area * sign;
+        let sign = area.signum();
+        let inv_area_s = 1.0 / abs_area;
 
         // Precompute exact partial derivatives of w0, w1, w2 wrt px and py (Pineda half-space rasterizer)
         // w0(px,py) = ((p1.x - px)*(p2.y - py) - (p2.x - px)*(p1.y - py)) * sign
@@ -95,8 +95,8 @@ impl Framebuffer {
         let e2_dy = (p1[0] - p0[0]) * sign;
 
         let z0_s = p0[2];
-        let dz_da = p1[2] - p0[2];
-        let dz_db = p2[2] - p0[2];
+        let dz_dw1 = (p1[2] - p0[2]) * inv_area_s;
+        let dz_dw2 = (p2[2] - p0[2]) * inv_area_s;
 
         let px0 = x0 as f32 + 0.5;
         let py0 = y0 as f32 + 0.5;
@@ -111,9 +111,7 @@ impl Framebuffer {
             let mut w2 = w2_row;
             for x in x0..=x1 {
                 if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
-                    let b = w1 * inv_area_s;
-                    let c = w2 * inv_area_s;
-                    let z = z0_s + b * dz_da + c * dz_db;
+                    let z = z0_s + w1 * dz_dw1 + w2 * dz_dw2;
                     let pi = row + x as usize;
                     if z < self.zbuf[pi] {
                         self.zbuf[pi] = z;
@@ -307,6 +305,7 @@ fn render_views_to_png(
         let u_span = (u_max - u_min).max(1e-4);
         let v_span = (v_max - v_min).max(1e-4);
         let d_span = (d_max - d_min).max(1e-4);
+        let inv_d_span = 1.0 / d_span;
         let label_pad = 22.0f64.min(vph * 0.12);
         let scale = (0.86 * vpw / u_span).min(0.86 * (vph - label_pad) / v_span);
         let cx = vp.0 as f64 + 0.5 * vpw;
@@ -315,7 +314,7 @@ fn render_views_to_png(
         let project = |p: Vec3| -> [f32; 3] {
             let sx = cx + (p.dot(cam.right) - u_mid) * scale;
             let sy = cy - (p.dot(cam.up) - v_mid) * scale;
-            let sz = (p.dot(cam.fwd) - d_min) / d_span;
+            let sz = (p.dot(cam.fwd) - d_min) * inv_d_span;
             [sx as f32, sy as f32, sz as f32]
         };
 
@@ -498,7 +497,7 @@ fn apply_ssao_and_silhouettes(fb: &mut Framebuffer, vp: (i32, i32, i32, i32)) {
                 fb.rgb[ci + 2] = ((fb.rgb[ci + 2] as u16 * 3 + 52 * 5) / 8) as u8;
             } else if occl > 0.0 {
                 // Subtle cavity darkening in holes, grooves, and bevel seams
-                let factor = (1.0 - (occl * 2.8).min(0.32)).max(0.68);
+                let factor = 1.0 - (occl * 2.8).min(0.32);
                 fb.rgb[ci] = (fb.rgb[ci] as f32 * factor) as u8;
                 fb.rgb[ci + 1] = (fb.rgb[ci + 1] as f32 * factor) as u8;
                 fb.rgb[ci + 2] = (fb.rgb[ci + 2] as f32 * factor) as u8;
@@ -737,8 +736,20 @@ fn adler32(data: &[u8]) -> u32 {
     (s2 << 16) | s1
 }
 
-/// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String.
+/// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String
+/// (using metres for dimension labels).
 pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<String, String> {
+    render_blueprint_svg_string_with_unit(mesh, title, crate::units::Unit::Meter)
+}
+
+/// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String,
+/// labeling dimensions and volume with `unit`.
+pub fn render_blueprint_svg_string_with_unit(
+    mesh: &PolyMesh,
+    title: &str,
+    unit: crate::units::Unit,
+) -> Result<String, String> {
+    let unit_sym = unit.symbol();
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot draw blueprint of empty mesh".into());
     }
@@ -746,9 +757,9 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
     let bb = mesh.aabb();
     let sz = bb.size();
 
-    // Collect crisp feature edges (dihedral > 22 deg or boundary)
+    // Collect crisp feature edges in deterministic order (dihedral > 22 deg or boundary)
     let face_normals: Vec<Vec3> = (0..mesh.faces.len()).map(|fi| mesh.face_normal(fi)).collect();
-    let mut edge_map: HashMap<(usize, usize), Vec<usize>> = HashMap::with_capacity(mesh.faces.len() * 2);
+    let mut edge_map: std::collections::BTreeMap<(usize, usize), Vec<usize>> = std::collections::BTreeMap::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
         let n = f.verts.len();
         for i in 0..n {
@@ -838,7 +849,7 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
 <line x1="{min_x:.1}" y1="{max_y:.1}" x2="{min_x:.1}" y2="{:.1}" stroke-opacity="0.45"/>
 <line x1="{max_x:.1}" y1="{max_y:.1}" x2="{max_x:.1}" y2="{:.1}" stroke-opacity="0.45"/>
 <line x1="{min_x:.1}" y1="{dy:.1}" x2="{max_x:.1}" y2="{dy:.1}" marker-start="url(#arr)" marker-end="url(#arr)"/>
-<text x="{:.1}" y="{:.1}" text-anchor="middle" stroke="none">{dim_h:.3} m</text>
+<text x="{:.1}" y="{:.1}" text-anchor="middle" stroke="none">{dim_h:.3} {unit_sym}</text>
 "##,
                     dy + 5.0, dy + 5.0, 0.5 * (min_x + max_x), dy + 16.0
                 ));
@@ -847,7 +858,7 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
                     r##"<line x1="{max_x:.1}" y1="{min_y:.1}" x2="{:.1}" y2="{min_y:.1}" stroke-opacity="0.45"/>
 <line x1="{max_x:.1}" y1="{max_y:.1}" x2="{:.1}" y2="{max_y:.1}" stroke-opacity="0.45"/>
 <line x1="{dx:.1}" y1="{min_y:.1}" x2="{dx:.1}" y2="{max_y:.1}" marker-start="url(#arr)" marker-end="url(#arr)"/>
-<text x="{:.1}" y="{:.1}" stroke="none">{dim_v:.3} m</text>
+<text x="{:.1}" y="{:.1}" stroke="none">{dim_v:.3} {unit_sym}</text>
 </g>
 "##,
                     dx + 5.0, dx + 5.0, dx + 8.0, 0.5 * (min_y + max_y) + 4.0
@@ -859,15 +870,16 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
     // ISO Engineering Title Block
     let wt_str = if inv.watertight && inv.non_manifold_edges == 0 { "WATERTIGHT (NM=0)" } else { "NON-MANIFOLD" };
     let esc_title = title.replace('&', "&amp;").replace('<', "&lt;");
+    let version = env!("CARGO_PKG_VERSION");
     svg.push_str(&format!(
         r##"<g font-family="ui-monospace, Menlo, monospace">
 <rect x="615" y="795" width="555" height="75" fill="#ffffff" stroke="#1e293b" stroke-width="1.5"/>
 <line x1="615" y1="825" x2="1170" y2="825" stroke="#1e293b" stroke-width="1"/>
 <line x1="900" y1="825" x2="900" y2="870" stroke="#1e293b" stroke-width="1"/>
 <text x="628" y="815" font-size="14" font-weight="700" fill="#0f172a">PART: {esc_title}</text>
-<text x="1158" y="815" text-anchor="end" font-size="12" font-weight="700" fill="#2563eb">FORMA v0.4 CAD</text>
-<text x="628" y="844" font-size="11" fill="#334155">SIZE: {:.3} x {:.3} x {:.3} m</text>
-<text x="628" y="861" font-size="11" fill="#334155">VOL:  {:.4} m^3  |  GENUS: {}</text>
+<text x="1158" y="815" text-anchor="end" font-size="12" font-weight="700" fill="#2563eb">FORMA v{version} CAD</text>
+<text x="628" y="844" font-size="11" fill="#334155">SIZE: {:.3} x {:.3} x {:.3} {unit_sym}</text>
+<text x="628" y="861" font-size="11" fill="#334155">VOL:  {:.4} {unit_sym}^3  |  GENUS: {}</text>
 <text x="912" y="844" font-size="11" fill="#334155">MESH: V={} F={}</text>
 <text x="912" y="861" font-size="11" font-weight="700" fill="#059669">{wt_str}</text>
 </g>
@@ -878,9 +890,20 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
     Ok(svg)
 }
 
-/// Export a crisp vector 1200x900 orthographic + isometric SVG technical blueprint to disk.
+/// Export a crisp vector 1200x900 orthographic + isometric SVG technical blueprint to disk (in metres).
 pub fn write_blueprint_svg(mesh: &PolyMesh, title: &str, path: &Path) -> Result<(), String> {
-    let svg = render_blueprint_svg_string(mesh, title)?;
+    write_blueprint_svg_with_unit(mesh, title, path, crate::units::Unit::Meter)
+}
+
+/// Export a crisp vector 1200x900 orthographic + isometric SVG technical blueprint to disk,
+/// labeling dimensions and volume with `unit`.
+pub fn write_blueprint_svg_with_unit(
+    mesh: &PolyMesh,
+    title: &str,
+    path: &Path,
+    unit: crate::units::Unit,
+) -> Result<(), String> {
+    let svg = render_blueprint_svg_string_with_unit(mesh, title, unit)?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let mut bw = BufWriter::new(f);
     bw.write_all(svg.as_bytes()).map_err(|e| e.to_string())?;
