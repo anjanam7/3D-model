@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "title": "Forma Architecture Walkthrough",
+  "articleUrl": "https://github.com/wrong-nebula/forma/blob/main/docs/explanation/architecture.md",
+  "views": ["overview", "kernel", "surfaces", "transactions"],
+  "steps": [
+    {
+      "id": "overview",
+      "title": "Four runtime surfaces over one pure-Rust core",
+      "body": "Humans, CI pipelines, AI agents, and applications enter through forma-cli, forma-mcp, forma-wasm (npm forma-3d), or forma-server. All four execute on the same forma-lang parser and forma-core polyhedral kernel to emit unit-aware 3D meshes and 2D inspection renders.",
+      "view": "overview",
+      "component": "forma_core"
+    },
+    {
+      "id": "kernel",
+      "title": "Transactional CoW scene and strict invariant gate",
+      "body": "Before evaluating a script, Scene pushes an O(1) Arc<PolyMesh> snapshot. After execution, MeshInvariants verifies watertightness, zero non-manifold edges, winding, finite vertices, and compactness, automatically rolling back the scene and unit state on any failure.",
+      "view": "kernel",
+      "component": "inv_gate"
+    },
+    {
+      "id": "surfaces",
+      "title": "Default core crates vs opt-in surfaces",
+      "body": "Cargo.toml includes only forma-core, forma-lang, forma-cli, and forma-mcp in default-members to hold native binaries near 1.7-1.8 MB and keep MCP schemas under 800 o200k tokens. forma-wasm and forma-server opt in explicitly without adding dependencies to core.",
+      "view": "surfaces",
+      "component": "c_wasm"
+    },
+    {
+      "id": "transactions",
+      "title": "Sub-800-token MCP agent loop",
+      "body": "The MCP server exposes four tools (eval, inspect, tx, export) totaling 789 o200k tokens. Specialized operators for deform, curves, uv, remesh, and scene stay outside the base prompt until an agent loads them on demand through inspect(topic).",
+      "view": "transactions",
+      "component": "mcp_inspect"
+    }
+  ]
+}

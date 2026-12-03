@@ -1,0 +1,1604 @@
+{
+  "version": "",
+  "title": "Forma Architecture",
+  "items": [
+    {
+      "id": "user_cli",
+      "name": "Human / CI",
+      "icon": "laptop",
+      "description": "<p>Terminal or CI pipeline invoking forma or npx forma-3d.</p>"
+    },
+    {
+      "id": "ai_agent",
+      "name": "AI Agent",
+      "icon": "agent",
+      "description": "<p>Claude Code, Cursor, or Codex calling MCP or CLI.</p>"
+    },
+    {
+      "id": "web_app",
+      "name": "Node / HTTP App",
+      "icon": "browser",
+      "description": "<p>App embedding forma-3d WASM or calling forma-server.</p>"
+    },
+    {
+      "id": "forma_cli",
+      "name": "forma-cli",
+      "icon": "code",
+      "description": "<p>Native Rust CLI (1.7-1.8 MB) with eval, render, draw, spec.</p>"
+    },
+    {
+      "id": "forma_mcp",
+      "name": "forma-mcp",
+      "icon": "api",
+      "description": "<p>Stdio JSON-RPC 2.0 server with 4 tools (&lt;800 o200k tokens).</p>"
+    },
+    {
+      "id": "forma_wasm",
+      "name": "forma-wasm",
+      "icon": "package-module",
+      "description": "<p>Zero-dependency npm package forma-3d (~0.8 MB WASM).</p>"
+    },
+    {
+      "id": "forma_server",
+      "name": "forma-server",
+      "icon": "server",
+      "description": "<p>Opt-in HTTP/1.1 worker microservice with 16 MiB body cap.</p>"
+    },
+    {
+      "id": "forma_lang",
+      "name": "forma-lang",
+      "icon": "pipeline",
+      "description": "<p>Forma-Pipe and Forma-DSL parsers, GBNF grammar, spec topics.</p>"
+    },
+    {
+      "id": "forma_core",
+      "name": "forma-core",
+      "icon": "cube",
+      "description": "<p>Pure-Rust PolyMesh kernel, BVH CSG, CoW Scene, invariants.</p>"
+    },
+    {
+      "id": "mesh_out",
+      "name": "3D Exports",
+      "icon": "storage",
+      "description": "<p>Unit-aware GLB, STEP AP214, 3MF, STL, OBJ, optional .blend.</p>"
+    },
+    {
+      "id": "visual_out",
+      "name": "PNG / SVG",
+      "icon": "image",
+      "description": "<p>Software 4-view PNG preview and 3-view SVG blueprint.</p>"
+    },
+    {
+      "id": "script_in",
+      "name": "Pipe / DSL",
+      "icon": "document",
+      "description": "<p>Compact modeling script in Forma-Pipe or Forma-DSL.</p>"
+    },
+    {
+      "id": "parser",
+      "name": "Parser + GBNF",
+      "icon": "code",
+      "description": "<p>Zero-dep parser plus grammar/forma_pipe.gbnf for local LLMs.</p>"
+    },
+    {
+      "id": "scene_tx",
+      "name": "Scene + Arc CoW",
+      "icon": "shield",
+      "description": "<p>O(1) Arc&lt;PolyMesh&gt; snapshot before each eval; tracks unit.</p>"
+    },
+    {
+      "id": "poly_ops",
+      "name": "PolyMesh + CSG",
+      "icon": "cube",
+      "description": "<p>f64 polyhedra, semantic selectors, BVH booleans, deformers.</p>"
+    },
+    {
+      "id": "inv_gate",
+      "name": "Invariant Gate",
+      "icon": "lock",
+      "description": "<p>Checks watertight, NM=0, winding, NaN, compactness, volume.</p>"
+    },
+    {
+      "id": "rollback",
+      "name": "Auto-Rollback",
+      "icon": "queue",
+      "description": "<p>Restores pre-eval Arc snapshot and unit on any error.</p>"
+    },
+    {
+      "id": "obs_out",
+      "name": "~100-tok Delta",
+      "icon": "log",
+      "description": "<p>Structured observation + diff + tags returned to caller.</p>"
+    },
+    {
+      "id": "export_out",
+      "name": "Unit-Aware Export",
+      "icon": "storage",
+      "description": "<p>GLB (m), STEP, 3MF (declared unit), STL, OBJ, PNG, SVG.</p>"
+    },
+    {
+      "id": "c_core",
+      "name": "forma-core",
+      "icon": "cube",
+      "description": "<p>Pure-Rust modeling kernel, invariants, exporters, renderers.</p>"
+    },
+    {
+      "id": "c_lang",
+      "name": "forma-lang",
+      "icon": "pipeline",
+      "description": "<p>Pipe &amp; Compact DSL, GBNF grammar, on-demand spec topics.</p>"
+    },
+    {
+      "id": "c_cli",
+      "name": "forma-cli",
+      "icon": "code",
+      "description": "<p>Native CLI binary (~1.7-1.8 MB stripped release).</p>"
+    },
+    {
+      "id": "c_mcp",
+      "name": "forma-mcp",
+      "icon": "api",
+      "description": "<p>Stdio MCP server (4 tools, 789 o200k tokens).</p>"
+    },
+    {
+      "id": "c_wasm",
+      "name": "forma-wasm",
+      "icon": "package-module",
+      "description": "<p>wasm32-unknown-unknown target packaged as npm forma-3d.</p>"
+    },
+    {
+      "id": "c_server",
+      "name": "forma-server",
+      "icon": "server",
+      "description": "<p>Zero-dep HTTP/1.1 worker with allow_fs_import=false.</p>"
+    },
+    {
+      "id": "c_docker",
+      "name": "scratch Image",
+      "icon": "container",
+      "description": "<p>Static x86_64 musl forma-server + forma in FROM scratch.</p>"
+    },
+    {
+      "id": "t_agent",
+      "name": "Coding Agent",
+      "icon": "agent",
+      "description": "<p>Claude Code, Cursor, or Codex over stdio JSON-RPC 2.0.</p>"
+    },
+    {
+      "id": "mcp_eval",
+      "name": "eval(strict)",
+      "icon": "api",
+      "description": "<p>Runs Forma-Pipe in transactional Scene with strict=true.</p>"
+    },
+    {
+      "id": "mcp_inspect",
+      "name": "inspect(topic)",
+      "icon": "search",
+      "description": "<p>Queries state or loads progressive Tier-1 topic specs.</p>"
+    },
+    {
+      "id": "mcp_tx",
+      "name": "tx(action)",
+      "icon": "queue",
+      "description": "<p>Explicit checkpoint, rollback, undo, or reset on Scene.</p>"
+    },
+    {
+      "id": "t_scene",
+      "name": "Scene + Arc CoW",
+      "icon": "shield",
+      "description": "<p>Holds named parts, undo stack, checkpoints, and active unit.</p>"
+    },
+    {
+      "id": "tier1_spec",
+      "name": "Tier-1 Topics",
+      "icon": "document",
+      "description": "<p>On-demand deform, curves, uv, remesh, and scene docs.</p>"
+    },
+    {
+      "id": "mcp_export",
+      "name": "export(path)",
+      "icon": "storage",
+      "description": "<p>Writes single part or multi-node glTF scene, STEP, 3MF.</p>"
+    },
+    {
+      "id": "t_visual",
+      "name": "PNG / SVG",
+      "icon": "image",
+      "description": "<p>4-view shaded PNG render or 3-view SVG blueprint.</p>"
+    }
+  ],
+  "views": [
+    {
+      "id": "overview",
+      "name": "System Overview",
+      "items": [
+        {
+          "id": "user_cli",
+          "tile": {
+            "x": -3,
+            "y": -3
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "ai_agent",
+          "tile": {
+            "x": 0,
+            "y": -3
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "web_app",
+          "tile": {
+            "x": 3,
+            "y": -3
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "forma_cli",
+          "tile": {
+            "x": -5,
+            "y": -11
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "forma_mcp",
+          "tile": {
+            "x": -2,
+            "y": -11
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "forma_wasm",
+          "tile": {
+            "x": 1,
+            "y": -11
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "forma_server",
+          "tile": {
+            "x": 4,
+            "y": -11
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "forma_lang",
+          "tile": {
+            "x": 0,
+            "y": -19
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "forma_core",
+          "tile": {
+            "x": 0,
+            "y": -24
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "mesh_out",
+          "tile": {
+            "x": -2,
+            "y": -32
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "visual_out",
+          "tile": {
+            "x": 2,
+            "y": -32
+          },
+          "labelHeight": 80
+        }
+      ],
+      "connectors": [
+        {
+          "id": "user_cli-to-forma_cli",
+          "anchors": [
+            {
+              "id": "user_cli-to-forma_cli:0",
+              "ref": {
+                "item": "user_cli"
+              }
+            },
+            {
+              "id": "user_cli-to-forma_cli:1",
+              "ref": {
+                "item": "forma_cli"
+              }
+            }
+          ],
+          "color": "color7"
+        },
+        {
+          "id": "ai_agent-to-forma_mcp",
+          "anchors": [
+            {
+              "id": "ai_agent-to-forma_mcp:0",
+              "ref": {
+                "item": "ai_agent"
+              }
+            },
+            {
+              "id": "ai_agent-to-forma_mcp:1",
+              "ref": {
+                "item": "forma_mcp"
+              }
+            }
+          ],
+          "color": "color7"
+        },
+        {
+          "id": "web_app-to-forma_wasm",
+          "anchors": [
+            {
+              "id": "web_app-to-forma_wasm:0",
+              "ref": {
+                "item": "web_app"
+              }
+            },
+            {
+              "id": "web_app-to-forma_wasm:1",
+              "ref": {
+                "item": "forma_wasm"
+              }
+            }
+          ],
+          "color": "color7"
+        },
+        {
+          "id": "web_app-to-forma_server",
+          "anchors": [
+            {
+              "id": "web_app-to-forma_server:0",
+              "ref": {
+                "item": "web_app"
+              }
+            },
+            {
+              "id": "web_app-to-forma_server:1",
+              "ref": {
+                "item": "forma_server"
+              }
+            }
+          ],
+          "color": "color7",
+          "style": "DASHED"
+        },
+        {
+          "id": "forma_cli-to-forma_lang",
+          "anchors": [
+            {
+              "id": "forma_cli-to-forma_lang:0",
+              "ref": {
+                "item": "forma_cli"
+              }
+            },
+            {
+              "id": "forma_cli-to-forma_lang:1",
+              "ref": {
+                "item": "forma_lang"
+              }
+            }
+          ],
+          "color": "color1"
+        },
+        {
+          "id": "forma_mcp-to-forma_lang",
+          "anchors": [
+            {
+              "id": "forma_mcp-to-forma_lang:0",
+              "ref": {
+                "item": "forma_mcp"
+              }
+            },
+            {
+              "id": "forma_mcp-to-forma_lang:1",
+              "ref": {
+                "item": "forma_lang"
+              }
+            }
+          ],
+          "color": "color1"
+        },
+        {
+          "id": "forma_wasm-to-forma_lang",
+          "anchors": [
+            {
+              "id": "forma_wasm-to-forma_lang:0",
+              "ref": {
+                "item": "forma_wasm"
+              }
+            },
+            {
+              "id": "forma_wasm-to-forma_lang:1",
+              "ref": {
+                "item": "forma_lang"
+              }
+            }
+          ],
+          "color": "color5"
+        },
+        {
+          "id": "forma_server-to-forma_lang",
+          "anchors": [
+            {
+              "id": "forma_server-to-forma_lang:0",
+              "ref": {
+                "item": "forma_server"
+              }
+            },
+            {
+              "id": "forma_server-to-forma_lang:1",
+              "ref": {
+                "item": "forma_lang"
+              }
+            }
+          ],
+          "color": "color5"
+        },
+        {
+          "id": "forma_lang-to-forma_core",
+          "anchors": [
+            {
+              "id": "forma_lang-to-forma_core:0",
+              "ref": {
+                "item": "forma_lang"
+              }
+            },
+            {
+              "id": "forma_lang-to-forma_core:1",
+              "ref": {
+                "item": "forma_core"
+              }
+            }
+          ],
+          "color": "color2",
+          "description": "eval + CoW"
+        },
+        {
+          "id": "forma_core-to-mesh_out",
+          "anchors": [
+            {
+              "id": "forma_core-to-mesh_out:0",
+              "ref": {
+                "item": "forma_core"
+              }
+            },
+            {
+              "id": "forma_core-to-mesh_out:1",
+              "ref": {
+                "item": "mesh_out"
+              }
+            }
+          ],
+          "color": "color6",
+          "description": "unit-aware"
+        },
+        {
+          "id": "forma_core-to-visual_out",
+          "anchors": [
+            {
+              "id": "forma_core-to-visual_out:0",
+              "ref": {
+                "item": "forma_core"
+              }
+            },
+            {
+              "id": "forma_core-to-visual_out:1",
+              "ref": {
+                "item": "visual_out"
+              }
+            }
+          ],
+          "color": "color6",
+          "description": "4-view / 3-view"
+        }
+      ],
+      "rectangles": [
+        {
+          "id": "callers",
+          "color": "color7",
+          "from": {
+            "x": -4,
+            "y": -4
+          },
+          "to": {
+            "x": 4,
+            "y": 1
+          }
+        },
+        {
+          "id": "surfaces",
+          "color": "color1",
+          "from": {
+            "x": -6,
+            "y": -12
+          },
+          "to": {
+            "x": 5,
+            "y": -7
+          }
+        },
+        {
+          "id": "region",
+          "color": "color2",
+          "from": {
+            "x": -2,
+            "y": -25
+          },
+          "to": {
+            "x": 2,
+            "y": -14
+          }
+        },
+        {
+          "id": "region-2",
+          "color": "color6",
+          "from": {
+            "x": -4,
+            "y": -33
+          },
+          "to": {
+            "x": 4,
+            "y": -27
+          }
+        }
+      ],
+      "textBoxes": [
+        {
+          "id": "callers-label",
+          "tile": {
+            "x": -3,
+            "y": 0
+          },
+          "content": "Callers",
+          "fontSize": 0.6,
+          "orientation": "X"
+        },
+        {
+          "id": "surfaces-label",
+          "tile": {
+            "x": -5,
+            "y": -8
+          },
+          "content": "Runtime Surfaces",
+          "fontSize": 0.6,
+          "orientation": "X"
+        },
+        {
+          "id": "region-label",
+          "tile": {
+            "x": -1,
+            "y": -15
+          },
+          "content": "Pure-Rust Core",
+          "fontSize": 0.6,
+          "orientation": "X"
+        },
+        {
+          "id": "region-2-label",
+          "tile": {
+            "x": -3,
+            "y": -28
+          },
+          "content": "Verified Artifacts",
+          "fontSize": 0.6,
+          "orientation": "X"
+        }
+      ],
+      "description": "Callers, four runtime surfaces, shared pure-Rust core, and verified 3D/2D outputs."
+    },
+    {
+      "id": "kernel",
+      "name": "Kernel and Invariant Gate",
+      "items": [
+        {
+          "id": "script_in",
+          "tile": {
+            "x": 0,
+            "y": -3
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "parser",
+          "tile": {
+            "x": 0,
+            "y": -6
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "scene_tx",
+          "tile": {
+            "x": -1,
+            "y": -14
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "poly_ops",
+          "tile": {
+            "x": -1,
+            "y": -18
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "inv_gate",
+          "tile": {
+            "x": -1,
+            "y": -22
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "rollback",
+          "tile": {
+            "x": -5,
+            "y": -18
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "obs_out",
+          "tile": {
+            "x": -3,
+            "y": -30
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "export_out",
+          "tile": {
+            "x": 2,
+            "y": -30
+          },
+          "labelHeight": 80
+        }
+      ],
+      "connectors": [
+        {
+          "id": "script_in-to-parser",
+          "anchors": [
+            {
+              "id": "script_in-to-parser:0",
+              "ref": {
+                "item": "script_in"
+              }
+            },
+            {
+              "id": "script_in-to-parser:1",
+              "ref": {
+                "item": "parser"
+              }
+            }
+          ],
+          "color": "slate"
+        },
+        {
+          "id": "parser-to-scene_tx",
+          "anchors": [
+            {
+              "id": "parser-to-scene_tx:0",
+              "ref": {
+                "item": "parser"
+              }
+            },
+            {
+              "id": "parser-to-scene_tx:1",
+              "ref": {
+                "item": "scene_tx"
+              }
+            }
+          ],
+          "color": "color2",
+          "description": "AST"
+        },
+        {
+          "id": "scene_tx-to-poly_ops",
+          "anchors": [
+            {
+              "id": "scene_tx-to-poly_ops:0",
+              "ref": {
+                "item": "scene_tx"
+              }
+            },
+            {
+              "id": "scene_tx-to-poly_ops:1",
+              "ref": {
+                "item": "poly_ops"
+              }
+            }
+          ],
+          "color": "color2",
+          "description": "push undo"
+        },
+        {
+          "id": "poly_ops-to-inv_gate",
+          "anchors": [
+            {
+              "id": "poly_ops-to-inv_gate:0",
+              "ref": {
+                "item": "poly_ops"
+              }
+            },
+            {
+              "id": "poly_ops-to-inv_gate:1",
+              "ref": {
+                "item": "inv_gate"
+              }
+            }
+          ],
+          "color": "color1",
+          "description": "PolyMesh"
+        },
+        {
+          "id": "inv_gate-to-obs_out",
+          "anchors": [
+            {
+              "id": "inv_gate-to-obs_out:0",
+              "ref": {
+                "item": "inv_gate"
+              }
+            },
+            {
+              "id": "inv_gate-to-obs_out:1",
+              "ref": {
+                "item": "obs_out"
+              }
+            }
+          ],
+          "color": "color6",
+          "description": "WT=ok NM=0"
+        },
+        {
+          "id": "inv_gate-to-export_out",
+          "anchors": [
+            {
+              "id": "inv_gate-to-export_out:0",
+              "ref": {
+                "item": "inv_gate"
+              }
+            },
+            {
+              "id": "inv_gate-to-export_out:1",
+              "ref": {
+                "item": "export_out"
+              }
+            }
+          ],
+          "color": "color6",
+          "description": "export"
+        },
+        {
+          "id": "inv_gate-to-rollback",
+          "anchors": [
+            {
+              "id": "inv_gate-to-rollback:0",
+              "ref": {
+                "item": "inv_gate"
+              }
+            },
+            {
+              "id": "inv_gate-to-rollback:1",
+              "ref": {
+                "item": "rollback"
+              }
+            }
+          ],
+          "color": "color4",
+          "description": "strict fail",
+          "style": "DASHED"
+        },
+        {
+          "id": "rollback-to-scene_tx",
+          "anchors": [
+            {
+              "id": "rollback-to-scene_tx:0",
+              "ref": {
+                "item": "rollback"
+              }
+            },
+            {
+              "id": "rollback-to-scene_tx:1",
+              "ref": {
+                "item": "scene_tx"
+              }
+            }
+          ],
+          "color": "color4",
+          "description": "restore Arc",
+          "style": "DASHED"
+        }
+      ],
+      "rectangles": [
+        {
+          "id": "lang",
+          "color": "color2",
+          "from": {
+            "x": -2,
+            "y": -7
+          },
+          "to": {
+            "x": 2,
+            "y": 1
+          }
+        },
+        {
+          "id": "region",
+          "color": "color1",
+          "from": {
+            "x": -7,
+            "y": -23
+          },
+          "to": {
+            "x": 1,
+            "y": -9
+          }
+        },
+        {
+          "id": "region-2",
+          "color": "color6",
+          "from": {
+            "x": -5,
+            "y": -31
+          },
+          "to": {
+            "x": 4,
+            "y": -25
+          }
+        }
+      ],
+      "textBoxes": [
+        {
+          "id": "lang-label",
+          "tile": {
+            "x": -1,
+            "y": 0
+          },
+          "content": "forma-lang",
+          "fontSize": 0.6,
+          "orientation": "X"
+        },
+        {
+          "id": "region-label",
+          "tile": {
+            "x": -6,
+            "y": -10
+          },
+          "content": "forma-core (Transactional)",
+          "fontSize": 0.6,
+          "orientation": "X"
+        },
+        {
+          "id": "region-2-label",
+          "tile": {
+            "x": -4,
+            "y": -26
+          },
+          "content": "Outputs",
+          "fontSize": 0.6,
+          "orientation": "X"
+        }
+      ],
+      "description": "Every evaluation snapshots Scene in O(1), executes polyhedral ops, and gates on watertight manifold invariants."
+    },
+    {
+      "id": "surfaces",
+      "name": "Core vs Opt-In Crates",
+      "items": [
+        {
+          "id": "c_core",
+          "tile": {
+            "x": 0,
+            "y": -20
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "c_lang",
+          "tile": {
+            "x": 0,
+            "y": -17
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "c_cli",
+          "tile": {
+            "x": -2,
+            "y": -14
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "c_mcp",
+          "tile": {
+            "x": 1,
+            "y": -14
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "c_wasm",
+          "tile": {
+            "x": -2,
+            "y": -3
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "c_server",
+          "tile": {
+            "x": 1,
+            "y": -3
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "c_docker",
+          "tile": {
+            "x": 5,
+            "y": -3
+          },
+          "labelHeight": 80
+        }
+      ],
+      "connectors": [
+        {
+          "id": "c_cli-to-c_lang",
+          "anchors": [
+            {
+              "id": "c_cli-to-c_lang:0",
+              "ref": {
+                "item": "c_cli"
+              }
+            },
+            {
+              "id": "c_cli-to-c_lang:1",
+              "ref": {
+                "item": "c_lang"
+              }
+            }
+          ],
+          "color": "color1"
+        },
+        {
+          "id": "c_mcp-to-c_lang",
+          "anchors": [
+            {
+              "id": "c_mcp-to-c_lang:0",
+              "ref": {
+                "item": "c_mcp"
+              }
+            },
+            {
+              "id": "c_mcp-to-c_lang:1",
+              "ref": {
+                "item": "c_lang"
+              }
+            }
+          ],
+          "color": "color1"
+        },
+        {
+          "id": "c_lang-to-c_core",
+          "anchors": [
+            {
+              "id": "c_lang-to-c_core:0",
+              "ref": {
+                "item": "c_lang"
+              }
+            },
+            {
+              "id": "c_lang-to-c_core:1",
+              "ref": {
+                "item": "c_core"
+              }
+            }
+          ],
+          "color": "color1"
+        },
+        {
+          "id": "c_wasm-to-c_lang",
+          "anchors": [
+            {
+              "id": "c_wasm-to-c_lang:0",
+              "ref": {
+                "item": "c_wasm"
+              }
+            },
+            {
+              "id": "c_wasm-to-c_lang:1",
+              "ref": {
+                "item": "c_lang"
+              }
+            }
+          ],
+          "color": "color5",
+          "description": "wasm32",
+          "style": "DASHED"
+        },
+        {
+          "id": "c_server-to-c_lang",
+          "anchors": [
+            {
+              "id": "c_server-to-c_lang:0",
+              "ref": {
+                "item": "c_server"
+              }
+            },
+            {
+              "id": "c_server-to-c_lang:1",
+              "ref": {
+                "item": "c_lang"
+              }
+            }
+          ],
+          "color": "color5",
+          "description": "-p forma-server",
+          "style": "DASHED"
+        },
+        {
+          "id": "c_server-to-c_docker",
+          "anchors": [
+            {
+              "id": "c_server-to-c_docker:0",
+              "ref": {
+                "item": "c_server"
+              }
+            },
+            {
+              "id": "c_server-to-c_docker:1",
+              "ref": {
+                "item": "c_docker"
+              }
+            }
+          ],
+          "color": "color5",
+          "description": "musl static"
+        }
+      ],
+      "rectangles": [
+        {
+          "id": "default_core",
+          "color": "color1",
+          "from": {
+            "x": -4,
+            "y": -21
+          },
+          "to": {
+            "x": 4,
+            "y": -10
+          }
+        },
+        {
+          "id": "region",
+          "color": "color5",
+          "from": {
+            "x": -4,
+            "y": -4
+          },
+          "to": {
+            "x": 7,
+            "y": 2
+          }
+        }
+      ],
+      "textBoxes": [
+        {
+          "id": "default_core-label",
+          "tile": {
+            "x": -3,
+            "y": -11
+          },
+          "content": "default-members (Core)",
+          "fontSize": 0.6,
+          "orientation": "X"
+        },
+        {
+          "id": "region-label",
+          "tile": {
+            "x": -3,
+            "y": 1
+          },
+          "content": "Opt-In Workspace Crates",
+          "fontSize": 0.6,
+          "orientation": "X"
+        }
+      ],
+      "description": "Four default-members keep native builds small; forma-wasm and forma-server opt in explicitly."
+    },
+    {
+      "id": "transactions",
+      "name": "Transactional Agent Loop",
+      "items": [
+        {
+          "id": "t_agent",
+          "tile": {
+            "x": 0,
+            "y": 0
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "mcp_eval",
+          "tile": {
+            "x": -3,
+            "y": -8
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "mcp_inspect",
+          "tile": {
+            "x": 0,
+            "y": -8
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "mcp_tx",
+          "tile": {
+            "x": 3,
+            "y": -8
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "t_scene",
+          "tile": {
+            "x": -2,
+            "y": -16
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "tier1_spec",
+          "tile": {
+            "x": 1,
+            "y": -16
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "mcp_export",
+          "tile": {
+            "x": -4,
+            "y": -25
+          },
+          "labelHeight": 80
+        },
+        {
+          "id": "t_visual",
+          "tile": {
+            "x": 1,
+            "y": -25
+          },
+          "labelHeight": 80
+        }
+      ],
+      "connectors": [
+        {
+          "id": "t_agent-to-mcp_eval",
+          "anchors": [
+            {
+              "id": "t_agent-to-mcp_eval:0",
+              "ref": {
+                "item": "t_agent"
+              }
+            },
+            {
+              "id": "t_agent-to-mcp_eval:1",
+              "ref": {
+                "item": "mcp_eval"
+              }
+            }
+          ],
+          "color": "color7",
+          "description": "Forma-Pipe"
+        },
+        {
+          "id": "t_agent-to-mcp_inspect",
+          "anchors": [
+            {
+              "id": "t_agent-to-mcp_inspect:0",
+              "ref": {
+                "item": "t_agent"
+              }
+            },
+            {
+              "id": "t_agent-to-mcp_inspect:1",
+              "ref": {
+                "item": "mcp_inspect"
+              }
+            }
+          ],
+          "color": "color7",
+          "description": "topic?"
+        },
+        {
+          "id": "t_agent-to-mcp_tx",
+          "anchors": [
+            {
+              "id": "t_agent-to-mcp_tx:0",
+              "ref": {
+                "item": "t_agent"
+              }
+            },
+            {
+              "id": "t_agent-to-mcp_tx:1",
+              "ref": {
+                "item": "mcp_tx"
+              }
+            }
+          ],
+          "color": "color7",
+          "description": "ckpt / undo",
+          "style": "DASHED"
+        },
+        {
+          "id": "mcp_eval-to-t_scene",
+          "anchors": [
+            {
+              "id": "mcp_eval-to-t_scene:0",
+              "ref": {
+                "item": "mcp_eval"
+              }
+            },
+            {
+              "id": "mcp_eval-to-t_scene:1",
+              "ref": {
+                "item": "t_scene"
+              }
+            }
+          ],
+          "color": "color1",
+          "description": "strict=true"
+        },
+        {
+          "id": "mcp_inspect-to-t_scene",
+          "anchors": [
+            {
+              "id": "mcp_inspect-to-t_scene:0",
+              "ref": {
+                "item": "mcp_inspect"
+              }
+            },
+            {
+              "id": "mcp_inspect-to-t_scene:1",
+              "ref": {
+                "item": "t_scene"
+              }
+            }
+          ],
+          "color": "color1",
+          "description": "state"
+        },
+        {
+          "id": "mcp_inspect-to-tier1_spec",
+          "anchors": [
+            {
+              "id": "mcp_inspect-to-tier1_spec:0",
+              "ref": {
+                "item": "mcp_inspect"
+              }
+            },
+            {
+              "id": "mcp_inspect-to-tier1_spec:1",
+              "ref": {
+                "item": "tier1_spec"
+              }
+            }
+          ],
+          "color": "color2",
+          "description": "0-tok preload",
+          "style": "DASHED"
+        },
+        {
+          "id": "mcp_tx-to-t_scene",
+          "anchors": [
+            {
+              "id": "mcp_tx-to-t_scene:0",
+              "ref": {
+                "item": "mcp_tx"
+              }
+            },
+            {
+              "id": "mcp_tx-to-t_scene:1",
+              "ref": {
+                "item": "t_scene"
+              }
+            }
+          ],
+          "color": "color5",
+          "description": "Arc swap"
+        },
+        {
+          "id": "t_scene-to-mcp_export",
+          "anchors": [
+            {
+              "id": "t_scene-to-mcp_export:0",
+              "ref": {
+                "item": "t_scene"
+              }
+            },
+            {
+              "id": "t_scene-to-mcp_export:1",
+              "ref": {
+                "item": "mcp_export"
+              }
+            }
+          ],
+          "color": "color6",
+          "description": "GLB / STEP"
+        },
+        {
+          "id": "t_scene-to-t_visual",
+          "anchors": [
+            {
+              "id": "t_scene-to-t_visual:0",
+              "ref": {
+                "item": "t_scene"
+              }
+            },
+            {
+              "id": "t_scene-to-t_visual:1",
+              "ref": {
+                "item": "t_visual"
+              }
+            }
+          ],
+          "color": "color6",
+          "description": "PNG / SVG"
+        }
+      ],
+      "rectangles": [
+        {
+          "id": "mcp_tools",
+          "color": "color1",
+          "from": {
+            "x": -4,
+            "y": -9
+          },
+          "to": {
+            "x": 4,
+            "y": -4
+          }
+        },
+        {
+          "id": "state",
+          "color": "color2",
+          "from": {
+            "x": -3,
+            "y": -17
+          },
+          "to": {
+            "x": 3,
+            "y": -12
+          }
+        },
+        {
+          "id": "region",
+          "color": "color6",
+          "from": {
+            "x": -6,
+            "y": -26
+          },
+          "to": {
+            "x": 3,
+            "y": -20
+          }
+        }
+      ],
+      "textBoxes": [
+        {
+          "id": "mcp_tools-label",
+          "tile": {
+            "x": -3,
+            "y": -5
+          },
+          "content": "MCP 4-Tool Surface",
+          "fontSize": 0.6,
+          "orientation": "X"
+        },
+        {
+          "id": "state-label",
+          "tile": {
+            "x": -2,
+            "y": -13
+          },
+          "content": "In-Memory State",
+          "fontSize": 0.6,
+          "orientation": "X"
+        },
+        {
+          "id": "region-label",
+          "tile": {
+            "x": -5,
+            "y": -21
+          },
+          "content": "Deliverables",
+          "fontSize": 0.6,
+          "orientation": "X"
+        }
+      ],
+      "description": "Four MCP tools fit under 800 o200k tokens with progressive Tier-1 spec loading and safe rollback."
+    }
+  ],
+  "icons": [
+    {
+      "id": "laptop",
+      "name": "Laptop",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI5MCIgdmlld0JveD0iLTU2LjYgLTU1IDExMy4yIDkwIj48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0tMzAuNTYgNC42TC0zMy45NiAyLjYzTC0zMy45NiAtMjYuMTFMLTMwLjU2IC0yNC4xNFoiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNLTMwLjU2IDQuNkwxNC43MiAtMjEuNjFMMTQuNzIgLTUwLjM1TC0zMC41NiAtMjQuMTRaIiBmaWxsPSIjZDlkNWNhIi8+PHBhdGggZD0iTS0zMC41NiAtMjQuMTRMMTQuNzIgLTUwLjM1TDExLjMyIC01Mi4zMkwtMzMuOTYgLTI2LjExWiIgZmlsbD0iI2ZmZmZmZiIvPjxwYXRoIGQ9Ik0tMjcuODUgMC4xNUwxMiAtMjIuOTFMMTIgLTQ1LjlMLTI3Ljg1IC0yMi44NFoiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNLTMuNCAyNC4yNEwtMzAuNTYgOC41MkwtMzAuNTYgNC42TC0zLjQgMjAuMzJaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTS0zLjQgMjQuMjRMNDEuODggLTEuOTdMNDEuODggLTUuODhMLTMuNCAyMC4zMloiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNLTMuNCAyMC4zMkw0MS44OCAtNS44OEwxNC43MiAtMjEuNjFMLTMwLjU2IDQuNloiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNLTUuNjYgMTMuNzdMMzAuNTYgLTcuMkwxNC4yNiAtMTYuNjNMLTIxLjk2IDQuMzRaIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PC9nPjwvc3ZnPg==",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "agent",
+      "name": "Agent",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI4NyIgdmlld0JveD0iLTU2LjYgLTUyIDExMy4yIDg3Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0wIC0zMi42NkwwIC00My4xMSIgc3Ryb2tlLXdpZHRoPSIzIi8+PGNpcmNsZSBjeD0iMCIgY3k9Ii00NC40MiIgcj0iNC41IiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48cGF0aCBkPSJNMCA2LjU1TC0xMS4zMiAwTC0xMS4zMiAtNi41M0wwIDAuMDJaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTTAgNi41NUwxMS4zMiAwTDExLjMyIC02LjUzTDAgMC4wMloiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNMCAwLjAyTDExLjMyIC02LjUzTDAgLTEzLjA4TC0xMS4zMiAtNi41M1oiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNLTEuNyAxMC44M0wtMzAgLTUuNTVMLTMwIC0zMC4zN0wtMS43IC0xMy45OVoiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNLTEuNyAxMC44M0wzMCAtNy41MUwzMCAtMzIuMzRMLTEuNyAtMTMuOTlaIiBmaWxsPSIjZDlkNWNhIi8+PHBhdGggZD0iTS0xLjcgLTEzLjk5TDMwIC0zMi4zNEwxLjcgLTQ4LjcyTC0zMCAtMzAuMzdaIiBmaWxsPSIjZmZmZmZmIi8+PGNpcmNsZSBjeD0iNy44MSIgY3k9Ii05LjA3IiByPSI1IiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48Y2lyY2xlIGN4PSIyMC40OSIgY3k9Ii0xNi40MSIgcj0iNSIgZmlsbD0iIzFiMWQyMiIgc3Ryb2tlPSJub25lIi8+PHBhdGggZD0iTTguNDQgLTEuOTlMMTkuODYgLTguNTkiIHN0cm9rZS13aWR0aD0iMyIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48L2c+PC9zdmc+",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "browser",
+      "name": "Browser",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI5MyIgdmlld0JveD0iLTU2LjYgLTU4IDExMy4yIDkzIj48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0tMjEuNTEgMTIuNDVMLTI0LjkgMTAuNDhMLTI0LjkgLTMwLjAyTC0yMS41MSAtMjguMDVaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTS0yMS41MSAxMi40NUwyMS41MSAtMTIuNDVMMjEuNTEgLTUyLjk1TC0yMS41MSAtMjguMDVaIiBmaWxsPSIjZDlkNWNhIi8+PHBhdGggZD0iTS0yMS41MSAtMjguMDVMMjEuNTEgLTUyLjk1TDE4LjExIC01NC45MUwtMjQuOSAtMzAuMDJaIiBmaWxsPSIjZmZmZmZmIi8+PHBhdGggZD0iTS0yMS41MSAtMTkuOTVMMjEuNTEgLTQ0Ljg1IiBzdHJva2Utd2lkdGg9IjIiLz48Y2lyY2xlIGN4PSItMTguMDciIGN5PSItMjUuOTkiIHI9IjIuNCIgZmlsbD0iIzFiMWQyMiIgc3Ryb2tlPSJub25lIi8+PGNpcmNsZSBjeD0iLTE1LjA2IiBjeT0iLTI3LjczIiByPSIyLjQiIGZpbGw9IiMxYjFkMjIiIHN0cm9rZT0ibm9uZSIvPjxjaXJjbGUgY3g9Ii0xMi4wNCIgY3k9Ii0yOS40OCIgcj0iMi40IiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48cGF0aCBkPSJNLTE3LjIxIC0xNC4zNEwxMi45IC0zMS43NyIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0tMTcuMjEgLTcuODZMNC4zIC0yMC4zMSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0tMTcuMjEgLTEuMzhMOC42IC0xNi4zMiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjwvZz48L3N2Zz4=",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "code",
+      "name": "Code",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI4NCIgdmlld0JveD0iLTU2LjYgLTQ5IDExMy4yIDg0Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0wIDIzLjU5TC00MC43NSAwTC00MC43NSAtMjIuMjFMMCAxLjM4WiIgZmlsbD0iI2VjZTllMCIvPjxwYXRoIGQ9Ik0wIDIzLjU5TDQwLjc1IDBMNDAuNzUgLTIyLjIxTDAgMS4zOFoiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNMCAxLjM4TDQwLjc1IC0yMi4yMUwwIC00NS44TC00MC43NSAtMjIuMjFaIiBmaWxsPSIjZmZmZmZmIi8+PHBhdGggZD0iTTEyLjIzIC0xLjI2TDYuNTIgOC43MUwxMi4yMyAxMi4wNyIgc3Ryb2tlLXdpZHRoPSIzLjUiLz48cGF0aCBkPSJNMjguNTMgLTEwLjY5TDM0LjIzIC03LjMzTDI4LjUzIDIuNjMiIHN0cm9rZS13aWR0aD0iMy41Ii8+PHBhdGggZD0iTTIzLjY0IC04Ljc1TDE3LjEyIDEwLjEzIiBzdHJva2Utd2lkdGg9IjMuNSIvPjwvZz48L3N2Zz4=",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "api",
+      "name": "API",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI4OCIgdmlld0JveD0iLTU2LjYgLTUzIDExMy4yIDg4Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0wIDE4LjM1TC0zMS43IDBMLTMxLjcgLTMxLjM1TDAgLTEzLjAxWiIgZmlsbD0iI2VjZTllMCIvPjxwYXRoIGQ9Ik0wIDE4LjM1TDMxLjcgMEwzMS43IC0zMS4zNUwwIC0xMy4wMVoiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNMCAtMTMuMDFMMzEuNyAtMzEuMzVMMCAtNDkuN0wtMzEuNyAtMzEuMzVaIiBmaWxsPSIjZmZmZmZmIi8+PHBhdGggZD0iTTguNTYgLTIuOTFMMTEuNzMgLTQuNzVMMTEuNzMgLTE0LjE1TDguNTYgLTEyLjMyWiIgZmlsbD0iIzFiMWQyMiIgc3Ryb2tlPSJub25lIi8+PHBhdGggZD0iTTE5Ljk3IC05LjUyTDIzLjE0IC0xMS4zNUwyMy4xNCAtMjAuNzZMMTkuOTcgLTE4LjkyWiIgZmlsbD0iIzFiMWQyMiIgc3Ryb2tlPSJub25lIi8+PHBhdGggZD0iTTEzLjMxIDVMMTguMzggMi4wNkwxOC4zOCAtMy41OEwxMy4zMSAtMC42NVoiIGZpbGw9IiMxYjFkMjIiIHN0cm9rZT0ibm9uZSIvPjwvZz48L3N2Zz4=",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "package-module",
+      "name": "Package",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI5MiIgdmlld0JveD0iLTU2LjYgLTU3IDExMy4yIDkyIj48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0wIDIwLjk3TC0zNi4yMiAwTC0zNi4yMiAtMzIuNjZMMCAtMTEuNjlaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTTAgMjAuOTdMMzYuMjIgMEwzNi4yMiAtMzIuNjZMMCAtMTEuNjlaIiBmaWxsPSIjZDlkNWNhIi8+PHBhdGggZD0iTTAgLTExLjY5TDM2LjIyIC0zMi42NkwwIC01My42M0wtMzYuMjIgLTMyLjY2WiIgZmlsbD0iI2ZmZmZmZiIvPjxwYXRoIGQ9Ik0xOC4xMSAxMC40OEwxOC4xMSAtMjIuMThMMTguMTEgLTIyLjE4TC0xOC4xMSAtNDMuMTQiIHN0cm9rZS13aWR0aD0iNCIvPjxwYXRoIGQ9Ik0tMTguMTEgLTkuNzdMLTE4LjExIC0yMi4xOCIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjwvZz48L3N2Zz4=",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "server",
+      "name": "Server",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSIxMDYiIHZpZXdCb3g9Ii01Ni42IC03MSAxMTMuMiAxMDYiPjxnIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFiMWQyMiIgc3Ryb2tlLXdpZHRoPSIyLjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCI+PHBhdGggZD0iTTEuNyAxNy4zNkwtMzAgLTAuOThMLTMwIC01MS45M0wxLjcgLTMzLjU5WiIgZmlsbD0iI2VjZTllMCIvPjxwYXRoIGQ9Ik0xLjcgMTcuMzZMMzAgMC45OEwzMCAtNDkuOTdMMS43IC0zMy41OVoiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNMS43IC0zMy41OUwzMCAtNDkuOTdMLTEuNyAtNjguMzFMLTMwIC01MS45M1oiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNNS42NiAtMjQuNjdMMTkuMjQgLTMyLjUzIiBzdHJva2Utd2lkdGg9IjMiLz48Y2lyY2xlIGN4PSIyNC45IiBjeT0iLTM1LjgxIiByPSIzIiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48cGF0aCBkPSJNNS42NiAtMTEuOTNMMTkuMjQgLTE5LjgiIHN0cm9rZS13aWR0aD0iMyIvPjxjaXJjbGUgY3g9IjI0LjkiIGN5PSItMjMuMDciIHI9IjMiIGZpbGw9IiMxYjFkMjIiIHN0cm9rZT0ibm9uZSIvPjxwYXRoIGQ9Ik01LjY2IDAuOEwxOS4yNCAtNy4wNiIgc3Ryb2tlLXdpZHRoPSIzIi8+PGNpcmNsZSBjeD0iMjQuOSIgY3k9Ii0xMC4zMyIgcj0iMyIgZmlsbD0iIzFiMWQyMiIgc3Ryb2tlPSJub25lIi8+PHBhdGggZD0iTS0xLjQ3IC0xOC4xTC0yNi44MyAtMzIuNzciIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNLTEuNDcgLTUuMzZMLTI2LjgzIC0yMC4wNCIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0tMS40NyA3LjM4TC0yNi44MyAtNy4zIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PC9nPjwvc3ZnPg==",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "pipeline",
+      "name": "Pipeline",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI3NCIgdmlld0JveD0iLTU2LjYgLTM5IDExMy4yIDc0Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0tMTkuMjQgMTlMLTMyLjgzIDExLjE0TC0zMi44MyA1LjkxTC0xOS4yNCAxMy43OFoiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNLTE5LjI0IDE5TDMyLjgzIC0xMS4xNEwzMi44MyAtMTYuMzZMLTE5LjI0IDEzLjc4WiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0tMTkuMjQgMTMuNzhMMzIuODMgLTE2LjM2TDE5LjI0IC0yNC4yM0wtMzIuODMgNS45MVoiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNMTYuOTggLTguNUw1LjY2IC0xNS4wNUw1LjY2IC0yOS40MkwxNi45OCAtMjIuODdaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTTE2Ljk4IC04LjVMMjguMyAtMTUuMDVMMjguMyAtMjkuNDJMMTYuOTggLTIyLjg3WiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0xNi45OCAtMjIuODdMMjguMyAtMjkuNDJMMTYuOTggLTM1Ljk4TDUuNjYgLTI5LjQyWiIgZmlsbD0iI2ZmZmZmZiIvPjxwYXRoIGQ9Ik0wIDEuMzNMLTExLjMyIC01LjIzTC0xMS4zMiAtMTkuNkwwIC0xMy4wNFoiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNMCAxLjMzTDExLjMyIC01LjIzTDExLjMyIC0xOS42TDAgLTEzLjA0WiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0wIC0xMy4wNEwxMS4zMiAtMTkuNkwwIC0yNi4xNUwtMTEuMzIgLTE5LjZaIiBmaWxsPSIjZmZmZmZmIi8+PHBhdGggZD0iTS0xNi45OCAxMS4xNUwtMjguMyA0LjZMLTI4LjMgLTkuNzdMLTE2Ljk4IC0zLjIyWiIgZmlsbD0iI2VjZTllMCIvPjxwYXRoIGQ9Ik0tMTYuOTggMTEuMTVMLTUuNjYgNC42TC01LjY2IC05Ljc3TC0xNi45OCAtMy4yMloiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNLTE2Ljk4IC0zLjIyTC01LjY2IC05Ljc3TC0xNi45OCAtMTYuMzJMLTI4LjMgLTkuNzdaIiBmaWxsPSIjZmZmZmZmIi8+PC9nPjwvc3ZnPg==",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "cube",
+      "name": "Cube",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI5OSIgdmlld0JveD0iLTU2LjYgLTY0IDExMy4yIDk5Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0wIDIwLjMxTC0zNS4wOSAwTC0zNS4wOSAtNDAuNUwwIC0yMC4xOVoiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNMCAyMC4zMUwzNS4wOSAwTDM1LjA5IC00MC41TDAgLTIwLjE5WiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0wIC0yMC4xOUwzNS4wOSAtNDAuNUwwIC02MC44MUwtMzUuMDkgLTQwLjVaIiBmaWxsPSIjZmZmZmZmIi8+PHBhdGggZD0iTS0xNy41NSA2LjkyTC0xNy41NSAtMjcuMSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0xNy41NSA2LjkyTDE3LjU1IC0yNy4xIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PHBhdGggZD0iTS0xNC43NCAtMzEuOTdMMTQuNzQgLTQ5LjAzIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PC9nPjwvc3ZnPg==",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "storage",
+      "name": "Storage",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSIxMDUiIHZpZXdCb3g9Ii01Ni42IC03MCAxMTMuMiAxMDUiPjxnIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFiMWQyMiIgc3Ryb2tlLXdpZHRoPSIyLjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCI+PHBhdGggZD0iTTAgMjQuMjRMLTQxLjg4IDBMLTQxLjg4IC0xMS43NkwwIDEyLjQ4WiIgZmlsbD0iI2VjZTllMCIvPjxwYXRoIGQ9Ik0wIDI0LjI0TDQxLjg4IDBMNDEuODggLTExLjc2TDAgMTIuNDhaIiBmaWxsPSIjZDlkNWNhIi8+PHBhdGggZD0iTTAgMTIuNDhMNDEuODggLTExLjc2TDAgLTM2TC00MS44OCAtMTEuNzZaIiBmaWxsPSIjZmZmZmZmIi8+PGNpcmNsZSBjeD0iMzUuMTgiIGN5PSItMiIgcj0iMi44IiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48cGF0aCBkPSJNNS4wMyAxNS40NUwyNS4xMyAzLjgyIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PHBhdGggZD0iTTAgOC41N0wtNDEuODggLTE1LjY4TC00MS44OCAtMjcuNDNMMCAtMy4xOVoiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNMCA4LjU3TDQxLjg4IC0xNS42OEw0MS44OCAtMjcuNDNMMCAtMy4xOVoiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNMCAtMy4xOUw0MS44OCAtMjcuNDNMMCAtNTEuNjhMLTQxLjg4IC0yNy40M1oiIGZpbGw9IiNmZmZmZmYiLz48Y2lyY2xlIGN4PSIzNS4xOCIgY3k9Ii0xNy42OCIgcj0iMi44IiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48cGF0aCBkPSJNNS4wMyAtMC4yMkwyNS4xMyAtMTEuODYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNMCAtNy4xMUwtNDEuODggLTMxLjM1TC00MS44OCAtNDMuMTFMMCAtMTguODdaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTTAgLTcuMTFMNDEuODggLTMxLjM1TDQxLjg4IC00My4xMUwwIC0xOC44N1oiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNMCAtMTguODdMNDEuODggLTQzLjExTDAgLTY3LjM1TC00MS44OCAtNDMuMTFaIiBmaWxsPSIjZmZmZmZmIi8+PGNpcmNsZSBjeD0iMzUuMTgiIGN5PSItMzMuMzUiIHI9IjIuOCIgZmlsbD0iIzFiMWQyMiIgc3Ryb2tlPSJub25lIi8+PHBhdGggZD0iTTUuMDMgLTE1LjlMMjUuMTMgLTI3LjU0IiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PC9nPjwvc3ZnPg==",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "image",
+      "name": "Image",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI4OSIgdmlld0JveD0iLTU2LjYgLTU0IDExMy4yIDg5Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0tMTkuMjQgMTEuMTRMLTIyLjY0IDkuMTdMLTIyLjY0IC0yOC43MUwtMTkuMjQgLTI2Ljc1WiIgZmlsbD0iI2VjZTllMCIvPjxwYXRoIGQ9Ik0tMTkuMjQgMTEuMTRMMTkuMjQgLTExLjE0TDE5LjI0IC00OS4wMkwtMTkuMjQgLTI2Ljc1WiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0tMTkuMjQgLTI2Ljc1TDE5LjI0IC00OS4wMkwxNS44NSAtNTAuOTlMLTIyLjY0IC0yOC43MVoiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNLTE2LjE2IDUuNTdMMTYuMTYgLTEzLjE0TDE2LjE2IC00My40NUwtMTYuMTYgLTI0Ljc0WiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0tMTQuNjMgMy4xNkwtNC42MiAtMTguNTRMMC43NyAtMTQuODRMNi45MyAtMjcuNUwxNC42MyAtMTMuNzdaIiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48Y2lyY2xlIGN4PSItNy43IiBjeT0iLTIzLjU4IiByPSI0IiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48L2c+PC9zdmc+",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "document",
+      "name": "Document",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI5NyIgdmlld0JveD0iLTU2LjYgLTYyIDExMy4yIDk3Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0tMTYuOTggOS44M0wtMjAuMzggNy44NkwtMjAuMzggLTM5LjE3TC0xNi45OCAtMzcuMloiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNLTE2Ljk4IDkuODNMMTYuOTggLTkuODNMMTYuOTggLTU2Ljg2TC0xNi45OCAtMzcuMloiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNLTE2Ljk4IC0zNy4yTDE2Ljk4IC01Ni44NkwxMy41OCAtNTguODJMLTIwLjM4IC0zOS4xN1oiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNLTExLjU1IC0zMEwxMS41NSAtNDMuMzciIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNLTExLjU1IC0yMy40MkwxMS41NSAtMzYuNzgiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNLTExLjU1IC0xNi44M0wxMS41NSAtMzAuMiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0tMTEuNTUgLTEwLjI1TDExLjU1IC0yMy42MSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0tMTEuNTUgLTMuNjZMMi4wNCAtMTEuNTMiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNNy40NyAtNTEuMzVMMTYuOTggLTU2Ljg2TDE2Ljk4IC01MC4yN1oiIGZpbGw9IiNlY2U5ZTAiLz48L2c+PC9zdmc+",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "shield",
+      "name": "Shield",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI5OSIgdmlld0JveD0iLTU2LjYgLTY0IDExMy4yIDk5Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0tMjIuNjQgLTQwLjQ3TDEzLjU4IC02MS40NEwxMy41OCAtMzkuMjNMOS4wNiAtMjQuODVMMi4yNiAtMTMuMDhMLTQuNTMgLTQuNThMLTExLjMyIC01LjIyTC0xOC4xMSAtOS4xM0wtMjIuNjQgLTE4LjI3WiIgZmlsbD0iI2VjZTllMCIvPjxwYXRoIGQ9Ik0tMTguMTEgLTM3Ljg1TDE4LjExIC01OC44MkwxOC4xMSAtMzYuNjFMMTMuNTggLTIyLjIzTDYuNzkgLTEwLjQ2TDAgLTEuOTZMLTYuNzkgLTIuNkwtMTMuNTggLTYuNTFMLTE4LjExIC0xNS42NFoiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNMCAtNDMuMTFMMCAtNy44NCIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjwvZz48L3N2Zz4=",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "lock",
+      "name": "Lock",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI4MSIgdmlld0JveD0iLTU2LjYgLTQ2IDExMy4yIDgxIj48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0tOC40OSAtMjIuNTJMLTguMzMgLTI0LjUzTC03Ljg0IC0yNi42NEwtNy4wNiAtMjguNzlMLTYgLTMwLjg5TC00LjcyIC0zMi44NUwtMy4yNSAtMzQuNjFMLTEuNjYgLTM2LjA5TDAgLTM3LjIzTDEuNjYgLTM4TDMuMjUgLTM4LjM3TDQuNzIgLTM4LjMxTDYgLTM3Ljg0TDcuMDYgLTM2Ljk2TDcuODQgLTM1LjcyTDguMzMgLTM0LjE3TDguNDkgLTMyLjM1TDguNDkgLTMyLjM1IiBzdHJva2Utd2lkdGg9IjkiLz48cGF0aCBkPSJNLTguNDkgLTIyLjUyTC04LjMzIC0yNC41M0wtNy44NCAtMjYuNjRMLTcuMDYgLTI4Ljc5TC02IC0zMC44OUwtNC43MiAtMzIuODVMLTMuMjUgLTM0LjYxTC0xLjY2IC0zNi4wOUwwIC0zNy4yM0wxLjY2IC0zOEwzLjI1IC0zOC4zN0w0LjcyIC0zOC4zMUw2IC0zNy44NEw3LjA2IC0zNi45Nkw3Ljg0IC0zNS43Mkw4LjMzIC0zNC4xN0w4LjQ5IC0zMi4zNUw4LjQ5IC0zMi4zNSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjQiLz48cGF0aCBkPSJNLTMuOTYgMTQuMDlMLTI0LjM0IDIuMjlMLTI0LjM0IC0yNS4xNEwtMy45NiAtMTMuMzVaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTS0zLjk2IDE0LjA5TDI0LjM0IC0yLjI5TDI0LjM0IC0yOS43M0wtMy45NiAtMTMuMzVaIiBmaWxsPSIjZDlkNWNhIi8+PHBhdGggZD0iTS0zLjk2IC0xMy4zNUwyNC4zNCAtMjkuNzNMMy45NiAtNDEuNTJMLTI0LjM0IC0yNS4xNFoiIGZpbGw9IiNmZmZmZmYiLz48Y2lyY2xlIGN4PSIxMC4xOSIgY3k9Ii0xMC4wMiIgcj0iNC41IiBmaWxsPSIjMWIxZDIyIiBzdHJva2U9Im5vbmUiLz48cGF0aCBkPSJNOS4wNiAtOC44MUwxMS4zMiAtMTAuMTJMMTIuMTcgLTEuODNMOC4yMSAwLjQ2WiIgZmlsbD0iIzFiMWQyMiIgc3Ryb2tlPSJub25lIi8+PC9nPjwvc3ZnPg==",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "queue",
+      "name": "Queue",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI5MCIgdmlld0JveD0iLTU2LjYgLTU1IDExMy4yIDkwIj48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0yOC4zIDMuMjhMLTUuNjYgLTE2LjM4TC01LjY2IC00NS4xMkwyOC4zIC0yNS40NloiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNMjguMyAzLjI4TDM5LjYyIC0zLjI4TDM5LjYyIC0zMi4wMkwyOC4zIC0yNS40NloiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNMjguMyAtMjUuNDZMMzkuNjIgLTMyLjAyTDUuNjYgLTUxLjY3TC01LjY2IC00NS4xMloiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNMTEuMzIgMTMuMUwtMjIuNjQgLTYuNTVMLTIyLjY0IC0zNS4yOUwxMS4zMiAtMTUuNjRaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTTExLjMyIDEzLjFMMjIuNjQgNi41NUwyMi42NCAtMjIuMTlMMTEuMzIgLTE1LjY0WiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0xMS4zMiAtMTUuNjRMMjIuNjQgLTIyLjE5TC0xMS4zMiAtNDEuODRMLTIyLjY0IC0zNS4yOVoiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNLTUuNjYgMjIuOTNMLTM5LjYyIDMuMjhMLTM5LjYyIC0yNS40NkwtNS42NiAtNS44MVoiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNLTUuNjYgMjIuOTNMNS42NiAxNi4zOEw1LjY2IC0xMi4zNkwtNS42NiAtNS44MVoiIGZpbGw9IiNkOWQ1Y2EiLz48cGF0aCBkPSJNLTUuNjYgLTUuODFMNS42NiAtMTIuMzZMLTI4LjMgLTMyLjAyTC0zOS42MiAtMjUuNDZaIiBmaWxsPSIjZmZmZmZmIi8+PC9nPjwvc3ZnPg==",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "log",
+      "name": "Log",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI3NCIgdmlld0JveD0iLTU2LjYgLTM5IDExMy4yIDc0Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0yLjgzIDE4LjAyTC0zNy45MiAtNS41N0wtMzcuOTIgLTguODRMMi44MyAxNC43NVoiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNMi44MyAxOC4wMkwzNy45MiAtMi4yOUwzNy45MiAtNS41NkwyLjgzIDE0Ljc1WiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0yLjgzIDE0Ljc1TDM3LjkyIC01LjU2TC0yLjgzIC0yOS4xNUwtMzcuOTIgLTguODRaIiBmaWxsPSIjZmZmZmZmIi8+PHBhdGggZD0iTTIuODMgMTQuNzZMLTM3LjkyIC04LjgzTC0zNy45MiAtMTIuMUwyLjgzIDExLjQ5WiIgZmlsbD0iI2VjZTllMCIvPjxwYXRoIGQ9Ik0yLjgzIDE0Ljc2TDM3LjkyIC01LjU1TDM3LjkyIC04LjgyTDIuODMgMTEuNDlaIiBmaWxsPSIjZDlkNWNhIi8+PHBhdGggZD0iTTIuODMgMTEuNDlMMzcuOTIgLTguODJMLTIuODMgLTMyLjQxTC0zNy45MiAtMTIuMVoiIGZpbGw9IiNmZmZmZmYiLz48cGF0aCBkPSJNMi44MyAxMS41TC0zNy45MiAtMTIuMDlMLTM3LjkyIC0xNS4zNkwyLjgzIDguMjNaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTTIuODMgMTEuNUwzNy45MiAtOC44MUwzNy45MiAtMTIuMDhMMi44MyA4LjIzWiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0yLjgzIDguMjNMMzcuOTIgLTEyLjA4TC0yLjgzIC0zNS42N0wtMzcuOTIgLTE1LjM2WiIgZmlsbD0iI2ZmZmZmZiIvPjxwYXRoIGQ9Ik02LjcxIDAuMzJMLTI0LjI2IC0xNy42IiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PHBhdGggZD0iTTEzLjczIC0zLjc0TC0xNy4yNCAtMjEuNjYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNMjAuNzUgLTcuOEwxLjE5IC0xOS4xMiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjwvZz48L3N2Zz4=",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "container",
+      "name": "Container",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI4NSIgdmlld0JveD0iLTU2LjYgLTUwIDExMy4yIDg1Ij48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0tMTMuNTggMjAuOTdMLTM2LjIyIDcuODZMLTM2LjIyIC0xOC4yN0wtMTMuNTggLTUuMTZaIiBmaWxsPSIjZWNlOWUwIi8+PHBhdGggZD0iTS0xMy41OCAyMC45N0wzNi4yMiAtNy44NkwzNi4yMiAtMzMuOTlMLTEzLjU4IC01LjE2WiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0tMTMuNTggLTUuMTZMMzYuMjIgLTMzLjk5TDEzLjU4IC00Ny4wOUwtMzYuMjIgLTE4LjI3WiIgZmlsbD0iI2ZmZmZmZiIvPjxwYXRoIGQ9Ik0tOC42IDE0Ljk1TC04LjYgLTQuOTEiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNLTMuNjIgMTIuMDdMLTMuNjIgLTcuNzkiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNMS4zNiA5LjE4TDEuMzYgLTEwLjY3IiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PHBhdGggZD0iTTYuMzQgNi4zTDYuMzQgLTEzLjU2IiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PHBhdGggZD0iTTExLjMyIDMuNDJMMTEuMzIgLTE2LjQ0IiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PHBhdGggZD0iTTE2LjMgMC41M0wxNi4zIC0xOS4zMiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0yMS4yOCAtMi4zNUwyMS4yOCAtMjIuMjEiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLW9wYWNpdHk9IjAuNDUiLz48cGF0aCBkPSJNMjYuMjYgLTUuMjNMMjYuMjYgLTI1LjA5IiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1vcGFjaXR5PSIwLjQ1Ii8+PHBhdGggZD0iTTMxLjI0IC04LjExTDMxLjI0IC0yNy45NyIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2Utb3BhY2l0eT0iMC40NSIvPjxwYXRoIGQ9Ik0tMjQuOSAxMS44TC0yNC45IC05LjEiIHN0cm9rZS13aWR0aD0iMiIvPjwvZz48L3N2Zz4=",
+      "collection": "isodia",
+      "isIsometric": true
+    },
+    {
+      "id": "search",
+      "name": "Search",
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMTMuMiIgaGVpZ2h0PSI5MyIgdmlld0JveD0iLTU2LjYgLTU4IDExMy4yIDkzIj48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMxYjFkMjIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2UtbGluZWNhcD0icm91bmQiPjxwYXRoIGQ9Ik0wIDE2LjM4TC0yOC4zIDBMLTI4LjMgLTEuOTZMMCAxNC40MloiIGZpbGw9IiNlY2U5ZTAiLz48cGF0aCBkPSJNMCAxNi4zOEwyOC4zIDBMMjguMyAtMS45NkwwIDE0LjQyWiIgZmlsbD0iI2Q5ZDVjYSIvPjxwYXRoIGQ9Ik0wIDE0LjQyTDI4LjMgLTEuOTZMMCAtMTguMzRMLTI4LjMgLTEuOTZaIiBmaWxsPSIjZmZmZmZmIi8+PHBhdGggZD0iTTEwLjc1IC0zOC44OEwxMC40NiAtNDIuMTZMOS41OSAtNDQuOTZMOC4xOCAtNDcuMTlMNi4yOCAtNDguNzZMMy45NiAtNDkuNjJMMS4zMiAtNDkuNzJMLTEuNTUgLTQ5LjA2TC00LjUzIC00Ny42OEwtNy41MSAtNDUuNjFMLTEwLjM4IC00Mi45NUwtMTMuMDIgLTM5Ljc5TC0xNS4zMyAtMzYuMjZMLTE3LjIzIC0zMi40OEwtMTguNjUgLTI4LjYyTC0xOS41MiAtMjQuOEwtMTkuODEgLTIxLjE5TC0xOS41MiAtMTcuOTJMLTE4LjY1IC0xNS4xMkwtMTcuMjMgLTEyLjg5TC0xNS4zMyAtMTEuMzFMLTEzLjAyIC0xMC40NkwtMTAuMzggLTEwLjM2TC03LjUxIC0xMS4wMkwtNC41MyAtMTIuNEwtMS41NSAtMTQuNDdMMS4zMiAtMTcuMTNMMy45NiAtMjAuMjlMNi4yOCAtMjMuODJMOC4xOCAtMjcuNkw5LjU5IC0zMS40NkwxMC40NiAtMzUuMjdMMTAuNzUgLTM4Ljg4WiIgZmlsbD0iI2ZmZmZmZiIvPjxwYXRoIGQ9Ik02Ljc5IC0yMy41M0wyMC4zOCAtMTUuMDYiIHN0cm9rZS13aWR0aD0iMTQiLz48cGF0aCBkPSJNNi43OSAtMjMuNTNMMjAuMzggLTE1LjA2IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iOSIvPjxwYXRoIGQ9Ik0xMC43NSAtMzguODhMMTAuNDYgLTQyLjE2TDkuNTkgLTQ0Ljk2TDguMTggLTQ3LjE5TDYuMjggLTQ4Ljc2TDMuOTYgLTQ5LjYyTDEuMzIgLTQ5LjcyTC0xLjU1IC00OS4wNkwtNC41MyAtNDcuNjhMLTcuNTEgLTQ1LjYxTC0xMC4zOCAtNDIuOTVMLTEzLjAyIC0zOS43OUwtMTUuMzMgLTM2LjI2TC0xNy4yMyAtMzIuNDhMLTE4LjY1IC0yOC42MkwtMTkuNTIgLTI0LjhMLTE5LjgxIC0yMS4xOUwtMTkuNTIgLTE3LjkyTC0xOC42NSAtMTUuMTJMLTE3LjIzIC0xMi44OUwtMTUuMzMgLTExLjMxTC0xMy4wMiAtMTAuNDZMLTEwLjM4IC0xMC4zNkwtNy41MSAtMTEuMDJMLTQuNTMgLTEyLjRMLTEuNTUgLTE0LjQ3TDEuMzIgLTE3LjEzTDMuOTYgLTIwLjI5TDYuMjggLTIzLjgyTDguMTggLTI3LjZMOS41OSAtMzEuNDZMMTAuNDYgLTM1LjI3TDEwLjc1IC0zOC44OFoiIHN0cm9rZS13aWR0aD0iMTAiLz48cGF0aCBkPSJNMTAuNzUgLTM4Ljg4TDEwLjQ2IC00Mi4xNkw5LjU5IC00NC45Nkw4LjE4IC00Ny4xOUw2LjI4IC00OC43NkwzLjk2IC00OS42MkwxLjMyIC00OS43MkwtMS41NSAtNDkuMDZMLTQuNTMgLTQ3LjY4TC03LjUxIC00NS42MUwtMTAuMzggLTQyLjk1TC0xMy4wMiAtMzkuNzlMLTE1LjMzIC0zNi4yNkwtMTcuMjMgLTMyLjQ4TC0xOC42NSAtMjguNjJMLTE5LjUyIC0yNC44TC0xOS44MSAtMjEuMTlMLTE5LjUyIC0xNy45MkwtMTguNjUgLTE1LjEyTC0xNy4yMyAtMTIuODlMLTE1LjMzIC0xMS4zMUwtMTMuMDIgLTEwLjQ2TC0xMC4zOCAtMTAuMzZMLTcuNTEgLTExLjAyTC00LjUzIC0xMi40TC0xLjU1IC0xNC40N0wxLjMyIC0xNy4xM0wzLjk2IC0yMC4yOUw2LjI4IC0yMy44Mkw4LjE4IC0yNy42TDkuNTkgLTMxLjQ2TDEwLjQ2IC0zNS4yN0wxMC43NSAtMzguODhaIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIvPjwvZz48L3N2Zz4=",
+      "collection": "isodia",
+      "isIsometric": true
+    }
+  ],
+  "colors": [
+    {
+      "id": "color1",
+      "value": "#d1d9ec"
+    },
+    {
+      "id": "color2",
+      "value": "#dcd4ed"
+    },
+    {
+      "id": "color3",
+      "value": "#f2e7c4"
+    },
+    {
+      "id": "color4",
+      "value": "#f1d1ca"
+    },
+    {
+      "id": "color5",
+      "value": "#f5ddc5"
+    },
+    {
+      "id": "color6",
+      "value": "#d0e4ca"
+    },
+    {
+      "id": "color7",
+      "value": "#cde5df"
+    },
+    {
+      "id": "slate",
+      "value": "#80848c"
+    }
+  ],
+  "description": "Zero-context architectural walkthrough of wrong-nebula/forma v0.4.2."
+}
