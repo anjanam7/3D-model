@@ -106,7 +106,9 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Smooth Normals & LSCM UVs:\n\
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2\n\
-             - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
+             - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0\n\
+             - textured imports keep UVs+materials through `add`/`cut`/`intersect`; tool faces (caps) take `cap=\"nearest\"|\"auto\"|(r,g,b)` or `cap_at=(x,y,z)` (atlas colour there); an axis-aligned `box` cut/intersect is exact\n\
+             - `mirror(x, keep=\"neg\"|\"pos\")` — keep one half and mirror it onto the other, welded at the plane (UVs kept)"
         ),
         "remesh" => Ok(
             "Forma-Pipe // Remesh, Bisect & Import:\n\

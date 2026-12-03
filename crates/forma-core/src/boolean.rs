@@ -1025,6 +1025,28 @@ fn assemble_clean_mesh(out_tris: Vec<OutTri>, tag_table: &[SmallVec<[String; 2]>
     (m, bad)
 }
 
+thread_local! {
+    /// Set while a textured boolean runs: coplanar simplification then only merges faces that come
+    /// from the same source face, so every output face stays inside its source triangle (UVs can
+    /// be recovered exactly by interpolation).
+    static LINEAGE_SAFE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Scope guard enabling lineage-safe simplification on this thread.
+pub(crate) struct LineageSafeGuard(bool);
+
+impl LineageSafeGuard {
+    pub(crate) fn new() -> Self {
+        Self(LINEAGE_SAFE.with(|c| c.replace(true)))
+    }
+}
+
+impl Drop for LineageSafeGuard {
+    fn drop(&mut self) {
+        LINEAGE_SAFE.with(|c| c.set(self.0));
+    }
+}
+
 /// Strictly manifold-preserving, zero-error coplanar & collinear-ridge half-edge collapse.
 /// Enforces the exact Edelsbrunner Link Condition (`|N(u) ∩ N(v)| == 2`, `shared_faces == 2`)
 /// plus positive oriented area preservation so `WT=true, NM=0` and exact volume are invariant.
@@ -1054,6 +1076,7 @@ fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
         }
     }
 
+    let lineage_safe = LINEAGE_SAFE.with(|c| c.get());
     let mut total_collapsed = 0usize;
     let mut nbrs_u: SmallVec<[usize; 16]> = SmallVec::new();
     let mut nbrs_v: SmallVec<[usize; 16]> = SmallVec::new();
@@ -1069,10 +1092,11 @@ fn simplify_coplanar_mesh(mesh: &mut PolyMesh) {
             // Check distinct plane normals & consistent material across incident faces of `u`
             let mut planes: SmallVec<[Vec3; 3]> = SmallVec::new();
             let mat0 = mesh.faces[v_faces[u][0] as usize].mat_id;
+            let lin0 = mesh.faces[v_faces[u][0] as usize].lineage;
             let mut skip = false;
             for &fi32 in &v_faces[u] {
                 let fi = fi32 as usize;
-                if mesh.faces[fi].mat_id != mat0 {
+                if mesh.faces[fi].mat_id != mat0 || (lineage_safe && mesh.faces[fi].lineage != lin0) {
                     skip = true;
                     break;
                 }
