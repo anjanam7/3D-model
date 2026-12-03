@@ -3,6 +3,7 @@
 
 use crate::boolean::{boolean_op, BoolOp};
 use crate::export::export_mesh;
+use crate::fillet;
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -432,6 +433,13 @@ impl Scene {
         let m = Arc::clone(self.get_part(target)?);
         let op = self.next_op();
         let res = ops::bevel_edges(&m, sel, width, segments, op).map_err(SceneError::OpFailed)?;
+        self.set_part(target, res)
+    }
+
+    pub fn fillet(&mut self, target: &str, sel: &EdgeSelector, radius: f64, segments: usize) -> Result<MeshInvariants, SceneError> {
+        let m = Arc::clone(self.get_part(target)?);
+        let op = self.next_op();
+        let res = fillet::fillet_edges(&m, sel, radius, segments, op).map_err(SceneError::OpFailed)?;
         self.set_part(target, res)
     }
 
