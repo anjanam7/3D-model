@@ -25,11 +25,12 @@ pub mod render;
 pub mod scene;
 pub mod selector;
 pub mod spatial;
+pub mod texture;
 pub mod units;
 pub mod uv;
 
 pub use invariants::MeshInvariants;
-pub use mesh::{Face, LineageId, Material, PolyMesh};
+pub use mesh::{Face, LineageId, Material, PolyMesh, Texture};
 pub use scene::{Observation, Scene, SceneError};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use spatial::{ClearanceReport, SectionReport};

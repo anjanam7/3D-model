@@ -295,30 +295,110 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
         }
     }
 
+    // Embedded texture images (deduplicated by shared buffer), each in its own bufferView
+    let mut images: Vec<&crate::mesh::Texture> = Vec::new();
+    let mut mat_tex: Vec<[Option<usize>; 2]> = Vec::with_capacity(mesh.materials.len());
+    if has_mats {
+        for mat in &mesh.materials {
+            let mut slots = [None, None];
+            for (k, tex) in [&mat.base_color_tex, &mat.emissive_tex].into_iter().enumerate() {
+                if let Some(t) = tex {
+                    let pos = images.iter().position(|e| *e == t).unwrap_or_else(|| {
+                        images.push(t);
+                        images.len() - 1
+                    });
+                    slots[k] = Some(pos);
+                }
+            }
+            mat_tex.push(slots);
+        }
+    }
+    let mut image_views: Vec<(usize, usize)> = Vec::with_capacity(images.len()); // (byte_offset, byte_len)
+    for t in &images {
+        while (bin.len() & 3) != 0 {
+            bin.push(0);
+        }
+        image_views.push((bin.len(), t.data.len()));
+        bin.extend_from_slice(&t.data);
+    }
+    while (bin.len() & 3) != 0 {
+        bin.push(0);
+    }
+
+    let json_str = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
+    let first_image_bv = bv_idx;
+    let mut images_json = String::new();
+    let mut textures_json = String::new();
+    let mut any_webp = false;
+    for (i, (t, &(off, len))) in images.iter().zip(image_views.iter()).enumerate() {
+        if i > 0 {
+            images_json.push(',');
+            textures_json.push(',');
+        }
+        bviews_json.push_str(&format!(r#",{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#, off, len));
+        images_json.push_str(&format!(
+            r#"{{"bufferView":{},"mimeType":"{}","name":"{}"}}"#,
+            first_image_bv + i,
+            json_str(&t.mime),
+            json_str(&t.name)
+        ));
+        if t.mime == "image/webp" {
+            any_webp = true;
+            textures_json.push_str(&format!(r#"{{"sampler":0,"extensions":{{"EXT_texture_webp":{{"source":{i}}}}}}}"#));
+        } else {
+            textures_json.push_str(&format!(r#"{{"sampler":0,"source":{i}}}"#));
+        }
+    }
+
     let mats_json = if has_mats {
         let mut s = String::from(r#","materials":["#);
         for (i, mat) in mesh.materials.iter().enumerate() {
             if i > 0 {
                 s.push(',');
             }
-            let escaped = mat.name.replace('\\', "\\\\").replace('"', "\\\"");
+            let [base_img, emit_img] = mat_tex[i];
+            let base_tex = base_img.map(|t| format!(r#","baseColorTexture":{{"index":{t}}}"#)).unwrap_or_default();
+            let mut extra = String::new();
+            if mat.emissive.iter().any(|&c| c != 0.0) || emit_img.is_some() {
+                extra.push_str(&format!(
+                    r#","emissiveFactor":[{},{},{}]"#,
+                    mat.emissive[0], mat.emissive[1], mat.emissive[2]
+                ));
+            }
+            if let Some(t) = emit_img {
+                extra.push_str(&format!(r#","emissiveTexture":{{"index":{t}}}"#));
+            }
             s.push_str(&format!(
-                r#"{{"name":"{}","pbrMetallicRoughness":{{"baseColorFactor":[{},{},{},{}],"metallicFactor":{},"roughnessFactor":{}}}}}"#,
-                escaped,
+                r#"{{"name":"{}","pbrMetallicRoughness":{{"baseColorFactor":[{},{},{},{}],"metallicFactor":{},"roughnessFactor":{}{}}}{}}}"#,
+                json_str(&mat.name),
                 mat.color[0], mat.color[1], mat.color[2], mat.color[3],
-                mat.metallic, mat.roughness
+                mat.metallic, mat.roughness,
+                base_tex,
+                extra
             ));
         }
         s.push(']');
+        if !images.is_empty() {
+            s.push_str(&format!(
+                r#","samplers":[{{"magFilter":9729,"minFilter":9987}}],"images":[{}],"textures":[{}]"#,
+                images_json, textures_json
+            ));
+        }
         s
     } else {
         String::new()
     };
+    let ext_json = if any_webp {
+        r#","extensionsUsed":["EXT_texture_webp"],"extensionsRequired":["EXT_texture_webp"]"#
+    } else {
+        ""
+    };
 
     let yup_flag = if yup { "true" } else { "false" };
     let mut json_bytes = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"forma_mesh"}}],"meshes":[{{"name":"forma_mesh","primitives":[{}]}}]{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}}{},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"forma_mesh"}}],"meshes":[{{"name":"forma_mesh","primitives":[{}]}}]{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
         yup_flag,
+        ext_json,
         prims_json,
         mats_json,
         bin.len(),

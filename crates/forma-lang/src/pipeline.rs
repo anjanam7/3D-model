@@ -430,6 +430,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "pattern_radial" | "radial" => &["count", "n", "r", "radius", "axis", "union"],
         "decimate" | "lod" => &["ratio", "faces", "target_faces"],
         "smooth" => &["angle", "weighted"],
+        "textures" | "tex" => &["max", "format", "quality", "q"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
         "unwrap" | "uv" => &["angle", "margin"],
@@ -1313,6 +1314,7 @@ impl<'a> Parser<'a> {
                     color: [col_v.x as f32, col_v.y as f32, col_v.z as f32, 1.0],
                     metallic: metallic.clamp(0.0, 1.0),
                     roughness: roughness.clamp(0.0, 1.0),
+                    ..Default::default()
                 };
                 mesh.assign_material(mat, tag_filter);
                 Ok(mesh)
@@ -1332,6 +1334,7 @@ impl<'a> Parser<'a> {
                     color: [col_v.x as f32, col_v.y as f32, col_v.z as f32, 1.0],
                     metallic: 0.1,
                     roughness: 0.5,
+                    ..Default::default()
                 };
                 mesh.assign_material(mat, None);
                 Ok(mesh)
@@ -1367,6 +1370,14 @@ impl<'a> Parser<'a> {
                 let ratio = kw.get("ratio").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.5);
                 let target_faces = kw.get("faces").or_else(|| kw.get("target_faces")).map(|v| v.as_num(&ctx)).transpose()?.map(|x| x.max(4.0) as usize);
                 forma_core::ops::decimate_mesh(&mesh, ratio, target_faces, op_id).map_err(|e| format!("{ctx}: {e}"))
+            }
+            "textures" | "tex" => {
+                let max = kw.get("max").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1024.0);
+                let format = kw.get("format").map(|v| v.as_str(&ctx)).transpose()?;
+                let quality = kw.get("quality").or_else(|| kw.get("q")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(85.0);
+                forma_core::texture::resize_mesh_textures(&mut mesh, max.clamp(1.0, 16384.0) as u32, format, quality as f32)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                Ok(mesh)
             }
             "smooth" => {
                 let angle = kw.get("angle").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(35.0);

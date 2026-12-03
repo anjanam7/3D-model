@@ -2,14 +2,17 @@
 //! Designed for fast, deterministic headless server item processing & CAD round-tripping.
 
 use crate::math::Vec3;
-use crate::mesh::{Material, PolyMesh};
+use crate::mesh::{Material, PolyMesh, Texture};
 use serde_json::Value;
 use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IMPORT_FACES: usize = 200_000;
+/// Auto-smooth angle applied to imported glTF meshes that carry `NORMAL` data.
+const IMPORT_SMOOTH_ANGLE_DEG: f64 = 60.0;
 
 fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
     let inv = crate::invariants::MeshInvariants::compute(mesh);
@@ -257,6 +260,104 @@ fn node_local_matrix(node: &Value) -> [[f64; 4]; 4] {
     ]
 }
 
+/// Byte slice of an accessor's data plus its element stride (honours `byteStride` and `byteOffset`).
+fn accessor_slice<'a>(
+    acc: &Value,
+    buffer_views: &[Value],
+    bin: &'a [u8],
+    elem_size: usize,
+) -> Result<(&'a [u8], usize, usize), String> {
+    let bv_i = acc.get("bufferView").and_then(|v| v.as_u64()).ok_or("GLB accessor missing bufferView")? as usize;
+    let bv = buffer_views.get(bv_i).ok_or("GLB accessor bufferView OOB")?;
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(elem_size as u64) as usize;
+    if stride < elem_size || (count > 0 && off + (count - 1) * stride + elem_size > bin.len()) {
+        return Err("GLB accessor slice out of bounds".into());
+    }
+    Ok((&bin[off.min(bin.len())..], stride, count))
+}
+
+/// Read a `VEC2` accessor (float, or normalized unsigned byte/short) such as `TEXCOORD_0`.
+fn read_vec2_accessor(acc: &Value, buffer_views: &[Value], bin: &[u8]) -> Result<Vec<[f32; 2]>, String> {
+    let ctype = acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5126);
+    let comp = match ctype {
+        5126 => 4usize,
+        5123 => 2usize,
+        5121 => 1usize,
+        other => return Err(format!("GLB unsupported TEXCOORD componentType {other}")),
+    };
+    let (data, stride, count) = accessor_slice(acc, buffer_views, bin, comp * 2)?;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let o = i * stride;
+        let read = |k: usize| -> f32 {
+            let b = &data[o + k * comp..];
+            match ctype {
+                5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                5123 => u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0,
+                _ => b[0] as f32 / 255.0,
+            }
+        };
+        let uv = [read(0), read(1)];
+        if !uv[0].is_finite() || !uv[1].is_finite() {
+            return Err("GLB contains non-finite TEXCOORD".into());
+        }
+        out.push(uv);
+    }
+    Ok(out)
+}
+
+/// Resolve a glTF `textureInfo` (`{"index": t}`) to its embedded image, caching by image index so
+/// textures shared between materials share one `Arc` buffer.
+fn read_texture(
+    tex_info: Option<&Value>,
+    gltf: &Value,
+    buffer_views: &[Value],
+    bin: &[u8],
+    cache: &mut HashMap<usize, Texture>,
+) -> Option<Texture> {
+    let ti = tex_info?.get("index")?.as_u64()? as usize;
+    let tex = gltf.get("textures")?.as_array()?.get(ti)?;
+    let exts = tex.get("extensions");
+    let src = exts
+        .and_then(|e| e.get("EXT_texture_webp"))
+        .and_then(|w| w.get("source"))
+        .or_else(|| tex.get("source"))?
+        .as_u64()? as usize;
+    if let Some(t) = cache.get(&src) {
+        return Some(t.clone());
+    }
+    let img = gltf.get("images")?.as_array()?.get(src)?;
+    let bv = buffer_views.get(img.get("bufferView")?.as_u64()? as usize)?;
+    let off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let len = bv.get("byteLength")?.as_u64()? as usize;
+    let bytes = bin.get(off..off.checked_add(len)?)?;
+    let mime = img
+        .get("mimeType")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| sniff_image_mime(bytes).to_string());
+    let name = img.get("name").and_then(|v| v.as_str()).unwrap_or("texture").to_string();
+    let t = Texture { name, mime, data: Arc::new(bytes.to_vec()) };
+    cache.insert(src, t.clone());
+    Some(t)
+}
+
+/// Guess an image MIME type from its magic bytes.
+pub fn sniff_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 /// Import a glTF 2.0 binary `.glb` mesh from bytes (positions, triangle indices, node transforms, PBR materials).
 /// By default (`yup_override = None`), converts glTF 2.0 Y-up coordinates into Forma's Z-up convention
 /// `(x, y, z) -> (x, -z, y)`, while auto-detecting legacy `forma-core 0.2`/`0.4` Z-up exports.
@@ -394,6 +495,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
     let mut out = PolyMesh::new();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
     let mut mat_map: HashMap<usize, u16> = HashMap::new();
+    let mut tex_cache: HashMap<usize, Texture> = HashMap::new();
+    let mut any_normals = false;
 
     for (mesh_idx, world_m) in mesh_instances {
         let Some(mobj) = meshes_arr.get(mesh_idx) else { continue };
@@ -438,6 +541,25 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                 local_v.push(vi);
             }
 
+            let local_uv: Option<Vec<[f32; 2]>> = match prim
+                .get("attributes")
+                .and_then(|a| a.get("TEXCOORD_0"))
+                .and_then(|v| v.as_u64())
+            {
+                Some(uv_i) => {
+                    let uv_acc = accessors.get(uv_i as usize).ok_or("GLB TEXCOORD_0 accessor OOB")?;
+                    let uvs = read_vec2_accessor(uv_acc, buffer_views, bin)?;
+                    if uvs.len() != pos_count {
+                        return Err("GLB TEXCOORD_0 count differs from POSITION count".into());
+                    }
+                    Some(uvs)
+                }
+                None => None,
+            };
+            if prim.get("attributes").and_then(|a| a.get("NORMAL")).is_some() {
+                any_normals = true;
+            }
+
             // Optional PBR material
             let mat_slot: Option<u16> = prim
                 .get("material")
@@ -463,8 +585,20 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                     let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
                     let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
                     let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
+                    let emissive = mval
+                        .get("emissiveFactor")
+                        .and_then(|v| v.as_array())
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| [
+                            a[0].as_f64().unwrap_or(0.0) as f32,
+                            a[1].as_f64().unwrap_or(0.0) as f32,
+                            a[2].as_f64().unwrap_or(0.0) as f32,
+                        ])
+                        .unwrap_or([0.0; 3]);
+                    let base_color_tex = read_texture(pbr.and_then(|p| p.get("baseColorTexture")), &gltf, buffer_views, bin, &mut tex_cache);
+                    let emissive_tex = read_texture(mval.get("emissiveTexture"), &gltf, buffer_views, bin, &mut tex_cache);
                     let slot = out.materials.len() as u16;
-                    out.materials.push(Material { name, color: col, metallic, roughness });
+                    out.materials.push(Material { name, color: col, metallic, roughness, emissive, base_color_tex, emissive_tex });
                     mat_map.insert(mi, slot);
                     Some(slot)
                 });
@@ -499,26 +633,30 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                     if ix >= local_v.len() {
                         return Err("GLB index exceeds POSITION count".into());
                     }
-                    v.push(local_v[ix]);
+                    v.push(ix);
                 }
                 v
             } else {
-                local_v
+                (0..local_v.len()).collect()
             };
 
             for tri in indices.chunks_exact(3) {
                 if out.faces.len() >= MAX_IMPORT_FACES {
                     return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
                 }
-                if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
-                    let ordered = if flip_winding {
-                        [tri[0], tri[2], tri[1]]
-                    } else {
-                        [tri[0], tri[1], tri[2]]
-                    };
-                    let fi = out.add_face(SmallVec::from_slice(&ordered), 0, Some("imported"));
+                let ordered = if flip_winding {
+                    [tri[0], tri[2], tri[1]]
+                } else {
+                    [tri[0], tri[1], tri[2]]
+                };
+                let w = ordered.map(|ix| local_v[ix]);
+                if w[0] != w[1] && w[1] != w[2] && w[2] != w[0] {
+                    let fi = out.add_face(SmallVec::from_slice(&w), 0, Some("imported"));
                     if let Some(slot) = mat_slot {
                         out.faces[fi].mat_id = slot;
+                    }
+                    if let Some(uvs) = &local_uv {
+                        out.faces[fi].uvs = ordered.iter().map(|&ix| uvs[ix]).collect();
                     }
                 }
             }
@@ -527,6 +665,12 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
 
     if out.faces.is_empty() {
         return Err("GLB contained no triangle meshes".into());
+    }
+    if any_normals {
+        // Authored glTF art ships smooth vertex normals; keep it smooth-shaded (with hard edges
+        // above the angle) instead of faceting it on re-export.
+        out.smooth_angle_deg = Some(IMPORT_SMOOTH_ANGLE_DEG);
+        out.weighted_normals = true;
     }
     ensure_outward_winding_if_closed(&mut out);
     Ok(out)

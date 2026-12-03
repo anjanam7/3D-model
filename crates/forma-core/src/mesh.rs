@@ -5,8 +5,24 @@ use crate::math::{Aabb, Vec3};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub type LineageId = u64;
+
+/// An encoded texture image (PNG, JPEG or WebP bytes), shared cheaply between mesh copies.
+#[derive(Debug, Clone)]
+pub struct Texture {
+    pub name: String,
+    /// `image/png`, `image/jpeg` or `image/webp`.
+    pub mime: String,
+    pub data: Arc<Vec<u8>>,
+}
+
+impl PartialEq for Texture {
+    fn eq(&self, other: &Self) -> bool {
+        self.mime == other.mime && (Arc::ptr_eq(&self.data, &other.data) || self.data == other.data)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Material {
@@ -14,6 +30,15 @@ pub struct Material {
     pub color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
+    /// glTF `emissiveFactor` (linear RGB); multiplies `emissive_tex` when present.
+    #[serde(default)]
+    pub emissive: [f32; 3],
+    /// glTF `baseColorTexture` (sampled with face-corner `uvs`).
+    #[serde(skip)]
+    pub base_color_tex: Option<Texture>,
+    /// glTF `emissiveTexture` (sampled with face-corner `uvs`).
+    #[serde(skip)]
+    pub emissive_tex: Option<Texture>,
 }
 
 impl Default for Material {
@@ -23,6 +48,9 @@ impl Default for Material {
             color: [0.78, 0.80, 0.84, 1.0],
             metallic: 0.1,
             roughness: 0.55,
+            emissive: [0.0; 3],
+            base_color_tex: None,
+            emissive_tex: None,
         }
     }
 }
@@ -554,6 +582,7 @@ impl PolyMesh {
     pub fn flip_winding(&mut self) {
         for f in &mut self.faces {
             f.verts.reverse();
+            f.uvs.reverse();
         }
     }
 
