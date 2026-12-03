@@ -148,7 +148,16 @@ pub fn textured_boolean(a: &PolyMesh, tools: &[PolyMesh], op: BoolOp, b_name: Op
         _ => None,
     };
     let (mut out, cap_faces) = match exact {
-        Some(r) => r,
+        Some((mut m, caps)) => {
+            // The box's own material (if any) goes on its caps, as the general boolean does.
+            if let Some(mt) = tools[0].faces.first().and_then(|f| tools[0].materials.get(f.mat_id as usize)) {
+                let id = m.add_material(mt.clone());
+                for &fi in &caps {
+                    m.faces[fi].mat_id = id;
+                }
+            }
+            (m, caps)
+        }
         None => {
             let mut a2 = a.clone();
             for (fi, f) in a2.faces.iter_mut().enumerate() {

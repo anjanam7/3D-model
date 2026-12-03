@@ -86,6 +86,14 @@ fn box_intersect_and_cut_are_exact_and_keep_uvs() {
     check_uvs(&m, &kept);
     assert!(cut.materials.iter().any(|mt| mt.name == "cap" && mt.color[0] > 0.8), "cap=(r,g,b) adds a flat material");
 
+    // With the default cap style a tool that has a material lends it to its caps.
+    let mut steel = box_at(lo, Vec3::new(2.0, 2.0, 2.0));
+    steel.assign_material(Material { name: "steel".into(), color: [0.1, 0.3, 0.9, 1.0], ..Default::default() }, None);
+    let st = textured_boolean(&m, &[steel], BoolOp::Difference, None, 7, &CapStyle::Auto).unwrap();
+    solid(&st);
+    let caps: Vec<_> = st.faces.iter().filter(|f| f.lineage >= 1 << 40).collect();
+    assert!(!caps.is_empty() && caps.iter().all(|f| st.materials[f.mat_id as usize].name == "steel"), "caps take the tool's material");
+
     // A box wholly inside: a cavity (cut) and the box itself (intersect), both exact.
     let inner = box_at(Vec3::splat(-0.3), Vec3::splat(0.3));
     let cavity = textured_boolean(&m, std::slice::from_ref(&inner), BoolOp::Difference, None, 5, &CapStyle::Nearest).unwrap();
