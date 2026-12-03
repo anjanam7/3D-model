@@ -290,6 +290,8 @@ struct ShadowMap {
 }
 
 const SHADOW_RES: usize = 1024;
+/// Most supersamples per frame (4096 x 4096 at 1x, 2048 x 2048 at 2x).
+const MAX_SAMPLES: u64 = 4096 * 4096;
 /// Widest penumbra (in shadow-map texels) the soft-shadow filter will sample.
 const MAX_PENUMBRA_TEXELS: f64 = 48.0;
 
@@ -426,8 +428,12 @@ pub fn render_view(meshes: &[&PolyMesh], opts: &ViewOpts) -> Result<(Rgba, Vec<S
     if tris.is_empty() {
         return Err("nothing to render".into());
     }
-    let ss = opts.supersample.clamp(1, 4);
-    let (w, h) = (opts.width.clamp(16, 8192), opts.height.clamp(16, 8192));
+    let (w, h) = (opts.width.clamp(16, 4096), opts.height.clamp(16, 4096));
+    // Keep the sample buffers (~44 bytes per sample) under ~1 GB: lower supersampling first.
+    let mut ss = opts.supersample.clamp(1, 4);
+    while ss > 1 && (w * ss) as u64 * (h * ss) as u64 > MAX_SAMPLES {
+        ss -= 1;
+    }
     let (sw, sh) = ((w * ss) as usize, (h * ss) as usize);
     let cam = make_camera(opts, &tris, sw as u32, sh as u32);
 

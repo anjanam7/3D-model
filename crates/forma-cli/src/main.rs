@@ -97,24 +97,37 @@ fn render_views(
         base.width += base.width % 2;
         base.height += base.height % 2;
     }
+    let mut frames_dir = out.to_path_buf();
     let mut ffmpeg = if is_video {
         let bin = std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".into());
-        let child = Command::new(&bin)
+        Command::new(&bin)
             .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"])
             .args(["-s", &format!("{}x{}", base.width, base.height), "-r", &fps.to_string(), "-i", "-"])
             .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart"])
             .arg(out)
             .stdin(std::process::Stdio::piped())
             .spawn()
-            .map_err(|e| format!("cannot start {bin} for {} (install ffmpeg, set FFMPEG_BIN, or pass a directory for PNG frames): {e}", out.display()))?;
-        Some(child)
+            .map_err(|e| {
+                frames_dir = out.with_extension("frames");
+                eprintln!("WARN: cannot start {bin} ({e}); writing PNG frames to {} instead", frames_dir.display());
+            })
+            .ok()
     } else {
-        std::fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
         None
     };
+    if ffmpeg.is_none() {
+        std::fs::create_dir_all(&frames_dir).map_err(|e| format!("create {}: {e}", frames_dir.display()))?;
+    }
     for i in 0..frames {
         let mut v = base.clone();
-        v.yaw_deg = base.yaw_deg + 360.0 * i as f64 / frames as f64;
+        let turn = 360.0 * i as f64 / frames as f64;
+        v.yaw_deg = base.yaw_deg + turn;
+        // An explicit sun turns with the camera too (camera-left already follows the yaw).
+        // Yaw turns the camera clockwise seen from above, so rotate the sun by -turn about Z.
+        if let Some(d) = base.sun_dir {
+            let (s, c) = (-turn.to_radians()).sin_cos();
+            v.sun_dir = Some(forma_core::math::Vec3::new(d.x * c - d.y * s, d.x * s + d.y * c, d.z));
+        }
         let (img, w) = render_view(&meshes, &v)?;
         report(&w);
         match ffmpeg.as_mut() {
@@ -124,7 +137,7 @@ fn render_views(
                 child.stdin.as_mut().unwrap().write_all(&rgb).map_err(|e| format!("ffmpeg pipe: {e}"))?;
             }
             None => {
-                let f = out.join(format!("{i:04}.png"));
+                let f = frames_dir.join(format!("{i:04}.png"));
                 std::fs::write(&f, png_bytes(&img)).map_err(|e| format!("write {}: {e}", f.display()))?;
             }
         }
