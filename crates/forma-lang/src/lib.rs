@@ -82,7 +82,7 @@ Ops (`|` or `op(m,...)`; `add`/`cut` take `at=(x,y,z)` or `[...]`):
 - `bevel(edges, w, segs=1)` (vertical|top_rim|bottom_rim|outer_rim|sharp|all) | `extrude(faces, d)` | `inset(faces, amt, depth=0)`
 - `move(x,y,z)` | `rot(rx,ry,rz)` | `scale(sx,sy,sz)` | `align(x|y|z, min|center|max, val)` | `on(base)` | `align_z0(z)`
 - `mat(name, color=(r,g,b), metallic=0.1, roughness=0.5)` | `color(r,g,b)` | `clearance(a,b)` | `section(p,z)`
-More: `inspect(topic="deform|curves|uv|remesh|scene")`"#;
+More: `inspect(topic="deform|curves|uv|remesh|scene|section")`"#;
 
 /// Progressive on-demand Tier-1 domain specs (paid 0 tokens unless requested!).
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
@@ -117,7 +117,13 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Multi-Object glTF Scene Graph:\n\
              - Pass `scene: true` to MCP `export` or `--scene` to `forma eval --out scene.glb` to export all named parts as separate glTF 2.0 nodes with shared Arc<PolyMesh> instancing."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        "section" => Ok(
+            "Forma-Pipe // Section Views (cut a part by a plane):\n\
+             - `section(p, z=0.5)` | `section(p, x=)` | `section(p, y=)` | `section(p, normal=(1,1,0), offset=0.5)` — loops/area/perim/bounds of the cut (offset along unit normal, like `bisect`)\n\
+             - Hatched SVG section sheet (cut faces, grid, dims): `forma draw --section z=0.5 --out s.svg` | `forma eval --draw s.svg --section x=0.2` | MCP `export(path=\"s.svg\", section=\"z=0.5\")`\n\
+             - Plane spec: `x|y|z=OFFSET` or `NX,NY,NZ@OFFSET`; z/y/x views match the TOP/FRONT/RIGHT blueprint panels, arbitrary normals are viewed from +n"
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, section)")),
     }
 }
 
@@ -168,5 +174,37 @@ mod tests {
             obs.warnings
         );
         assert!(obs.text.contains("WARN:"));
+    }
+
+    #[test]
+    fn test_section_query_planes_and_topic() {
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        let obs = eval_script(
+            &mut s,
+            Dialect::Pipe,
+            "p = box(2, 2, 1, z0=0) | cut(box(1.6, 1.6, 1, z0=0.2))\n\
+             section(p, 0.1)\nsection(p, z=0.5)\nsection(p, x=0.0)\nsection(p, y=0.5)\nsection(p, normal=(1,0,0), offset=0.9)",
+        )
+        .unwrap();
+        for want in [
+            "section(part, z=0.100): loops=1 area=4.0000",
+            "section(part, z=0.500): loops=2 area=1.4400",
+            "section(part, x=0.000): loops=1 area=0.7200 perim=",
+            "yz=[-1.000,0.000]..[1.000,1.000]",
+            "section(part, y=0.500): loops=1 area=0.7200",
+            "section(part, n=(1,0,0)@0.900): loops=1 area=2.0000",
+        ] {
+            assert!(obs.text.contains(want), "missing '{want}' in {}", obs.text);
+        }
+
+        let err = eval_script(&mut s, Dialect::Pipe, "section(p, w=1)").unwrap_err();
+        assert!(err.contains("unknown keyword argument 'w'"), "{err}");
+        let err = eval_script(&mut s, Dialect::Pipe, "section(p, normal=(0,0,0))").unwrap_err();
+        assert!(err.contains("non-zero"), "{err}");
+
+        let topic = spec_topic("section").unwrap();
+        assert!(topic.contains("--section") && topic.contains("NX,NY,NZ@OFFSET"));
+        assert!(SPEC_PIPE.contains("section"));
     }
 }

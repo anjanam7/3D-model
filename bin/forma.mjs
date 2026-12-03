@@ -15,12 +15,14 @@ function printHelp() {
   process.stdout.write(
     `forma ${VERSION} (WASM) — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\n` +
       `USAGE:\n` +
-      `  forma-3d eval [--dialect pipe|compact] [--strict] [--json] [--out path.(glb|obj|stl|3mf|step)] [--render preview.png] [--draw blueprint.svg] [file|-]\n` +
-      `  forma-3d render [--size 512] --out preview.png [file|-]\n` +
-      `  forma-3d draw --out blueprint.svg [file|-]\n` +
+      `  forma-3d eval [--dialect pipe|compact] [--strict] [--json] [--out path.(glb|obj|stl|3mf|step)] [--render preview.png] [--draw blueprint.svg] [--section PLANE] [--part NAME] [file|-]\n` +
+      `  forma-3d render [--size 512] [--part NAME] --out preview.png [file|-]\n` +
+      `  forma-3d draw [--section PLANE] [--part NAME] --out blueprint.svg [file|-]\n` +
       `  forma-3d spec [--dialect pipe|compact] [--gbnf]\n` +
       `  forma-3d mcp\n` +
-      `  forma-3d --version\n`
+      `  forma-3d --version\n\n` +
+      `--part NAME exports/renders/draws that part instead of the last assigned one.\n` +
+      `--section PLANE turns the --draw/draw SVG into a hatched section view; PLANE is x|y|z=OFFSET (e.g. z=0.5) or NX,NY,NZ@OFFSET.\n`
   );
 }
 
@@ -78,6 +80,8 @@ async function main() {
   let renderPath = null;
   let drawPath = null;
   let renderSize = 512;
+  let section = null;
+  let part = "";
   let inFile = null;
 
   for (let i = 1; i < args.length; i++) {
@@ -93,6 +97,14 @@ async function main() {
       renderPath = args[++i];
     } else if (a === "--draw") {
       drawPath = args[++i];
+    } else if (a === "--part") {
+      part = args[++i] ?? "";
+    } else if (a === "--section") {
+      section = args[++i];
+      if (!section) {
+        process.stderr.write("ERR: --section requires a plane (x|y|z=OFFSET or NX,NY,NZ@OFFSET)\n");
+        process.exit(2);
+      }
     } else if (a === "--size") {
       renderSize = Number.parseInt(args[++i], 10) || 512;
     } else if (a === "--strict") {
@@ -106,6 +118,11 @@ async function main() {
     }
   }
 
+  if (section && !drawPath) {
+    process.stderr.write("ERR: --section needs an SVG target (`forma-3d draw --out FILE` or `--draw FILE`)\n");
+    process.exit(2);
+  }
+
   const src = !inFile || inFile === "-" ? await readStdin() : await readFile(inFile, "utf-8");
   const session = engine.createSession();
   const t0 = performance.now();
@@ -117,15 +134,15 @@ async function main() {
 
     if (outPath) {
       const ext = extname(outPath).replace(/^\./, "").toLowerCase();
-      const bytes = session.exportBytes(ext);
+      const bytes = session.exportBytes(ext, { part });
       await writeFile(outPath, bytes);
     }
     if (renderPath) {
-      const bytes = session.exportBytes("png", { size: renderSize });
+      const bytes = session.exportBytes("png", { size: renderSize, part });
       await writeFile(renderPath, bytes);
     }
     if (drawPath) {
-      const bytes = session.exportBytes("svg");
+      const bytes = session.exportBytes("svg", { part, section: section ?? "" });
       await writeFile(drawPath, bytes);
     }
 

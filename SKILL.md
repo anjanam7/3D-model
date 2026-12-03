@@ -38,7 +38,9 @@ forma eval --strict \
   --draw blueprint.svg <<'EOF'
 ...Forma-Pipe script...
 EOF
+forma draw --section z=0.5 --out cut.svg script.forma   # hatched section view (x|y|z=OFFSET or NX,NY,NZ@OFFSET); add --part NAME to pick a part
 ```
+MCP equivalent: `export(path="cut.svg", section="z=0.5")`.
 
 ---
 
@@ -88,7 +90,7 @@ EOF
   - `on(base)` (rests cleanly on top of `base`) | `align(x|y|z, min|center|max, val)` | `align_z0(z)`
 - **Materials & Spatial Queries:**
   - `mat("name", color=(r,g,b), metallic=0.1, roughness=0.5)` | `color(r,g,b)`
-  - `section(part, z)` — returns 2D cross-section loop count & area at plane `Z`.
+  - `section(part, z)` — returns 2D cross-section loop count & area at plane `Z`; also `section(part, x=)`, `section(part, y=)`, `section(part, normal=(nx,ny,nz), offset=)`.
   - `clearance(a, b)` — returns exact minimum 3D distance between parts `a` and `b`.
 
 ---
@@ -103,6 +105,17 @@ flange = box(4, 2, 0.4)
   | cut(cyl(0.25, 1.0), at=[(-1.4,-0.5,0), (-1.4,0.5,0), (1.4,-0.5,0), (1.4,0.5,0)])
 section(flange, 0.0)
 ```
+
+### Enclosure Wall Check (section view)
+```forma
+case = box(95, 66, 24, z0=0)
+  | cut(box(89, 60, 22, z0=3))
+  | cut(box(9, 16, 7), at=(47, 0, 12))
+board = box(85, 56, 1.6, z0=6)
+clearance(case, board)
+section(case, y=0)
+```
+Draw the cut with `forma draw --section y=0 --part case --out case_y0.svg script.forma`.
 
 ### Beveled Hollow Enclosure
 ```forma

@@ -263,6 +263,42 @@ pub extern "C" fn forma_session_export(
     })
 }
 
+/// Draw a hatched SVG section view of the current (or named) part cut by `section`
+/// (`x|y|z=OFFSET` or `NX,NY,NZ@OFFSET`).
+#[no_mangle]
+pub extern "C" fn forma_session_section_svg(
+    id: u32,
+    section_ptr: *const u8,
+    section_len: usize,
+    part_ptr: *const u8,
+    part_len: usize,
+) -> u32 {
+    let section = match unsafe { read_utf8(section_ptr, section_len) } {
+        Ok(s) => s,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    let part_opt = match unsafe { read_utf8(part_ptr, part_len) } {
+        Ok(s) if !s.is_empty() => Some(s),
+        Ok(_) => None,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    STATE.with(|st| {
+        let mut s = st.borrow_mut();
+        let Some(scene) = s.sessions.get(&id) else {
+            return s.set_err(format!("invalid session id {id}"));
+        };
+        let mesh = match scene.merged_mesh(part_opt.as_deref()) {
+            Ok(m) => m,
+            Err(e) => return s.set_err(e.to_string()),
+        };
+        let title = part_opt.as_deref().unwrap_or("FORMA PART");
+        match forma_core::render::render_svg(&mesh, title, Some(&section)) {
+            Ok(svg) => s.set_ok_bytes(svg.into_bytes()),
+            Err(e) => s.set_err(e),
+        }
+    })
+}
+
 /// Return JSON invariants for the current (or named) part — useful for MCP `export` summaries.
 #[no_mangle]
 pub extern "C" fn forma_session_invariants(id: u32, part_ptr: *const u8, part_len: usize) -> u32 {

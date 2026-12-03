@@ -30,6 +30,9 @@ cargo build --release
 # Evaluate a Forma-Pipe script, verify watertightness, export .glb/.step/.3mf/.stl/.obj/.blend, render 4-view .png, draw .svg blueprint
 ./target/release/forma eval --strict --out part.glb --render preview.png --draw blueprint.svg script.forma
 
+# Cut a part by a plane (x|y|z=OFFSET or NX,NY,NZ@OFFSET) and draw a hatched .svg section view; --part NAME picks the part
+./target/release/forma draw --section z=0.5 --out cut.svg script.forma
+
 # Run stdio MCP server (4 tools: eval, inspect, tx, export)
 ./target/release/forma-mcp
 ```
@@ -59,11 +62,11 @@ cargo build --release
   - Materials: `mat(name, color=(r,g,b), metallic=0.1, roughness=0.5, faces=)`, `color(r,g,b)`
 - Spatial Queries (emitted in compact observation output):
   - `clearance(part_a, part_b)` — exact 3D minimum surface distance & collision check
-  - `section(part, z)` — exact 2D cross-section loop count, area, perimeter, XY bounds
+  - `section(part, z)` — exact 2D cross-section loop count, area, perimeter, XY bounds; also `section(part, x=)` / `y=` / `normal=(nx,ny,nz), offset=` (in-plane bounds)
 
 ## MCP Tools (`forma-mcp`, 789 o200k tokens total)
 
 1. `eval({ code, strict? })` — Run transactional Forma-Pipe code (auto-rollback on error); returns compact ~100-token diff (`V`, `F`, `WT`, `NM`, `B`, `g` genus, `vol`, `bbox`, `size`, tags, query results).
 2. `inspect({})` — Return current scene summary without mutating state.
 3. `tx({ action: "checkpoint"|"rollback"|"undo"|"reset", tag? })` — Instant O(1) copy-on-write state control.
-4. `export({ path, part?, size? })` — Export to `.glb` (PBR + UVs), `.step`, `.3mf`, `.stl`, `.obj`, or render a 4-view `.png` preview.
+4. `export({ path, part?, size?, section? })` — Export to `.glb` (PBR + UVs), `.step`, `.3mf`, `.stl`, `.obj`, a dimensioned `.svg` blueprint (with `section` = `x|y|z=OFFSET` or `NX,NY,NZ@OFFSET`: a hatched section view), or render a 4-view `.png` preview.

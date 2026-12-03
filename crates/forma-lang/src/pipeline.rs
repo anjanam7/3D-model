@@ -10,7 +10,7 @@
 use forma_core::boolean::BoolOp;
 use forma_core::math::Vec3;
 use forma_core::selector::{EdgeSelector, FaceSelector};
-use forma_core::{PolyMesh, Scene};
+use forma_core::{PolyMesh, Scene, SectionPlane};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
@@ -293,7 +293,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &["points", "pts", "degree", "deg", "segs", "segments", "weights"],
         "clearance" => &["a", "b"],
-        "section" => &["part", "z"],
+        "section" => &["part", "z", "x", "y", "normal", "offset"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
         "undo" => &[],
         "box" => &["sx", "x", "w", "width", "sy", "y", "d", "depth", "sz", "z", "h", "height", "rot", "rotate", "at", "center", "z0"],
@@ -681,8 +681,18 @@ impl<'a> Parser<'a> {
             }
             "section" => {
                 let m = pos.first().or_else(|| kw.get("part")).ok_or(format!("{ctx}: missing part"))?.as_mesh(&ctx)?;
-                let z = get_num(1, "z", Some(0.0))?;
-                let rep = forma_core::spatial::section_z(&m, z);
+                let plane = if let Some(n) = kw.get("normal") {
+                    let off = kw.get("offset").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
+                    SectionPlane::from_normal(n.as_vec3(&ctx)?.to_array(), off)
+                } else if let Some(v) = kw.get("x") {
+                    SectionPlane::axis('x', v.as_num(&ctx)?)
+                } else if let Some(v) = kw.get("y") {
+                    SectionPlane::axis('y', v.as_num(&ctx)?)
+                } else {
+                    SectionPlane::axis('z', get_num(1, "z", Some(0.0))?)
+                }
+                .map_err(|e| format!("{ctx}: {e}"))?;
+                let rep = forma_core::spatial::section_plane(&m, &plane);
                 self.scene.push_note(rep.summary("part"));
                 return Ok(Val::Num(rep.area));
             }

@@ -1,11 +1,13 @@
 //! Spatial constraint & geometric inspection queries for LLM agents:
 //! - `clearance(a, b)`: exact 3D minimum surface distance + collision/overlap detection
-//! - `section_z(mesh, z)`: exact 2D horizontal cross-section area, perimeter, loop count, and bounds
+//! - `section_z(mesh, z)` / `section_plane(mesh, plane)`: exact 2D cross-section area, perimeter, loop count, and
+//!   bounds for a horizontal, axis-aligned, or arbitrary plane; `section_loops` returns the cut outlines themselves
 //! - `align_mesh` & `place_on_mesh`: relational placement eliminating manual offset arithmetic.
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,7 +39,10 @@ impl ClearanceReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SectionReport {
-    pub z: f64,
+    /// Plane label, e.g. `z=0.500` or `n=(1,1,0)@0.500`.
+    pub plane: String,
+    /// Names of the two in-plane axes the bounds are expressed in (`xy`, `xz`, `yz`, or `uv`).
+    pub axes: String,
     pub area: f64,
     pub perimeter: f64,
     pub loops: usize,
@@ -49,16 +54,113 @@ pub struct SectionReport {
 impl SectionReport {
     pub fn summary(&self, name: &str) -> String {
         format!(
-            "section({name}, z={:.3}): loops={} area={:.4} perim={:.4} xy=[{:.3},{:.3}]..[{:.3},{:.3}] size=[{:.3},{:.3}]",
-            self.z,
+            "section({name}, {}): loops={} area={:.4} perim={:.4} {}=[{:.3},{:.3}]..[{:.3},{:.3}] size=[{:.3},{:.3}]",
+            self.plane,
             self.loops,
             self.area,
             self.perimeter,
+            self.axes,
             self.bbox_min[0], self.bbox_min[1],
             self.bbox_max[0], self.bbox_max[1],
             self.size[0], self.size[1],
         )
     }
+
+    /// Summarize already-computed `section_loops` output for `plane`.
+    pub fn from_loops(plane: &SectionPlane, loops: &[Vec<[f64; 2]>]) -> Self {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        let (mut area2, mut perimeter) = (0.0f64, 0.0f64);
+        for l in loops {
+            for (k, &p) in l.iter().enumerate() {
+                let q = l[(k + 1) % l.len()];
+                area2 += p[0] * q[1] - q[0] * p[1];
+                perimeter += (q[0] - p[0]).hypot(q[1] - p[1]);
+                for a in 0..2 {
+                    lo[a] = lo[a].min(p[a]);
+                    hi[a] = hi[a].max(p[a]);
+                }
+            }
+        }
+        if loops.is_empty() {
+            (lo, hi) = ([0.0; 2], [0.0; 2]);
+        }
+        Self {
+            plane: plane.label.clone(),
+            axes: plane.axes.to_string(),
+            area: 0.5 * area2.abs(),
+            perimeter,
+            loops: loops.len(),
+            bbox_min: lo,
+            bbox_max: hi,
+            size: [hi[0] - lo[0], hi[1] - lo[1]],
+        }
+    }
+}
+
+/// Cutting plane `n . p = d` plus a 2D drawing basis `(u, v)` for the cut outline.
+/// Axis planes use the same view as the matching `forma draw` panel (z: TOP, y: FRONT, x: RIGHT);
+/// arbitrary normals are viewed from the `+n` side with world `+Z` (or `+Y` when `n` is vertical) up.
+#[derive(Debug, Clone)]
+pub struct SectionPlane {
+    pub n: Vec3,
+    pub d: f64,
+    pub u: Vec3,
+    pub v: Vec3,
+    pub label: String,
+    pub axes: &'static str,
+    pub view: &'static str,
+}
+
+impl SectionPlane {
+    /// Plane `axis = offset` for `axis` in `x|y|z`.
+    pub fn axis(axis: char, offset: f64) -> Result<Self, String> {
+        let (n, u, v, axes, view) = match axis.to_ascii_lowercase() {
+            'x' => (Vec3::X, Vec3::Y, Vec3::Z, "yz", "+X"),
+            'y' => (Vec3::Y, Vec3::X, Vec3::Z, "xz", "-Y"),
+            'z' => (Vec3::Z, Vec3::X, Vec3::Y, "xy", "+Z"),
+            _ => return Err(format!("invalid section axis '{axis}' (use x, y, z)")),
+        };
+        let label = format!("{}={:.3}", axis.to_ascii_lowercase(), offset);
+        Ok(Self { n, d: offset, u, v, label, axes, view })
+    }
+
+    /// Plane `normal . p = offset` (same convention as `bisect`; `normal` is normalized).
+    pub fn from_normal(normal: [f64; 3], offset: f64) -> Result<Self, String> {
+        let raw = Vec3::from_array(normal);
+        if !raw.is_finite() || !offset.is_finite() || raw.len() < 1e-9 {
+            return Err("section normal must be finite and non-zero, offset finite".into());
+        }
+        let n = raw.normalized();
+        let up = if n.z.abs() < 0.999 { Vec3::Z } else { Vec3::Y };
+        let v = (up - n * up.dot(n)).normalized();
+        let u = v.cross(n);
+        let label = format!("n=({},{},{})@{:.3}", fmt_num(raw.x), fmt_num(raw.y), fmt_num(raw.z), offset);
+        Ok(Self { n, d: offset, u, v, label, axes: "uv", view: "+N" })
+    }
+
+    /// Parse `x=0.5` | `y=-1` | `z=0.2` (axis planes) or `nx,ny,nz@offset` (arbitrary plane).
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let bad = || format!("invalid section '{spec}' (use x|y|z=OFFSET or NX,NY,NZ@OFFSET)");
+        let num = |t: &str| t.trim().parse::<f64>().map_err(|_| bad());
+        let spec = spec.trim();
+        if let Some((n, off)) = spec.split_once('@') {
+            let c = n.trim_matches(|ch| ch == '(' || ch == ')').split(',').map(num).collect::<Result<Vec<_>, _>>()?;
+            return match c[..] {
+                [x, y, z] => Self::from_normal([x, y, z], num(off)?),
+                _ => Err(bad()),
+            };
+        }
+        let (axis, off) = spec.split_once('=').ok_or_else(bad)?;
+        match axis.trim().chars().collect::<Vec<_>>()[..] {
+            [a] => Self::axis(a, num(off)?),
+            _ => Err(bad()),
+        }
+    }
+}
+
+fn fmt_num(v: f64) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 struct FastTri {
@@ -335,129 +437,112 @@ pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
     }
 }
 
-/// Exact 2D horizontal cross-section query at elevation `Z = z`.
-pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
-    // Slightly nudge z by 1e-7 if needed? No — use exact half-open [z, +inf) classification
-    // so horizontal triangles at exact z don't double-count edges!
-    let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::new();
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
+/// Closed cut outlines of `mesh` by `plane`, in the plane's `(u, v)` coordinates.
+/// Loops are oriented with the solid on the left (CCW outer boundaries, CW holes), so a
+/// non-zero fill rule draws holes correctly. Chaining is topological (shared mesh edges),
+/// so it is exact and independent of tolerances; collinear and duplicate points are dropped.
+pub fn section_loops(mesh: &PolyMesh, plane: &SectionPlane) -> Vec<Vec<[f64; 2]>> {
+    type Key = [u64; 3];
+    let key = |p: Vec3| -> Key { [(p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits()] };
+    let facing = plane.u.cross(plane.v);
+    let dist: Vec<f64> = mesh.verts.iter().map(|p| p.dot(plane.n) - plane.d).collect();
 
+    // Each triangle crossing the plane yields one segment between the two crossed edges.
+    // Edges are keyed by endpoint positions (canonical order) so neighbours agree bit-for-bit.
+    let mut crossing: HashMap<(Key, Key), [f64; 2]> = HashMap::new();
+    let mut segs: Vec<((Key, Key), (Key, Key))> = Vec::new();
     for fi in 0..mesh.faces.len() {
-        for [ia, ib, ic] in mesh.triangulate_face(fi) {
-            let v = [mesh.verts[ia], mesh.verts[ib], mesh.verts[ic]];
-            let d = [v[0].z - z, v[1].z - z, v[2].z - z];
-            // Strictly above (>= 0) vs strictly below (< 0)
-            let above = [d[0] >= 0.0, d[1] >= 0.0, d[2] >= 0.0];
+        for tri in mesh.triangulate_face(fi) {
+            let above = tri.map(|i| dist[i] >= 0.0);
             let cnt = above.iter().filter(|&&b| b).count();
             if cnt == 0 || cnt == 3 {
                 continue;
             }
-            let mut pts: [(f64, f64); 2] = [(0.0, 0.0); 2];
-            let mut k = 0;
+            let mut ends: Vec<(Key, Key)> = Vec::with_capacity(2);
+            let mut edge_pts: Vec<Vec3> = Vec::with_capacity(2);
             for i in 0..3 {
                 let j = (i + 1) % 3;
-                if above[i] != above[j] {
-                    let t = d[i] / (d[i] - d[j]);
-                    let p = v[i].lerp(v[j], t);
-                    if k < 2 {
-                        pts[k] = (p.x, p.y);
-                        k += 1;
-                    }
-                }
-            }
-            if k == 2 {
-                let len = (pts[1].0 - pts[0].0).hypot(pts[1].1 - pts[0].1);
-                if len > 1e-9 {
-                    // Orient segment so interior of solid is to the LEFT (CCW outer, CW hole)
-                    let n = (v[1] - v[0]).cross(v[2] - v[0]);
-                    let seg_dx = pts[1].0 - pts[0].0;
-                    let seg_dy = pts[1].1 - pts[0].1;
-                    // Outward 2D normal of CCW segment (dx, dy) is (dy, -dx)
-                    let oriented = if seg_dy * n.x - seg_dx * n.y >= 0.0 {
-                        (pts[0], pts[1])
-                    } else {
-                        (pts[1], pts[0])
-                    };
-                    for &(x, y) in &[oriented.0, oriented.1] {
-                        min_x = min_x.min(x);
-                        min_y = min_y.min(y);
-                        max_x = max_x.max(x);
-                        max_y = max_y.max(y);
-                    }
-                    segs.push(oriented);
-                }
-            }
-        }
-    }
-
-    if segs.is_empty() {
-        return SectionReport {
-            z,
-            area: 0.0,
-            perimeter: 0.0,
-            loops: 0,
-            bbox_min: [0.0, 0.0],
-            bbox_max: [0.0, 0.0],
-            size: [0.0, 0.0],
-        };
-    }
-
-    let mut area2 = 0.0f64;
-    let mut perimeter = 0.0f64;
-    for &(a, b) in &segs {
-        area2 += a.0 * b.1 - b.0 * a.1;
-        perimeter += (b.0 - a.0).hypot(b.1 - a.1);
-    }
-
-    // Count connected closed loops via endpoint adjacency
-    let mut used = vec![false; segs.len()];
-    let mut loops = 0usize;
-    let tol2 = 1e-8;
-    for start in 0..segs.len() {
-        if used[start] {
-            continue;
-        }
-        loops += 1;
-        used[start] = true;
-        let mut cur = segs[start].1;
-        let origin = segs[start].0;
-        for _ in 0..segs.len() {
-            if (cur.0 - origin.0).powi(2) + (cur.1 - origin.1).powi(2) < tol2 {
-                break;
-            }
-            let mut next_idx = None;
-            let mut best_d2 = 1e-4;
-            for j in 0..segs.len() {
-                if used[j] {
+                if above[i] == above[j] {
                     continue;
                 }
-                let d2 = (segs[j].0 .0 - cur.0).powi(2) + (segs[j].0 .1 - cur.1).powi(2);
-                if d2 < best_d2 {
-                    best_d2 = d2;
-                    next_idx = Some(j);
-                }
+                let (a, b) = (tri[i], tri[j]);
+                let (pa, pb) = (mesh.verts[a], mesh.verts[b]);
+                let (lo, hi) = if key(pa) <= key(pb) { (a, b) } else { (b, a) };
+                let t = dist[lo] / (dist[lo] - dist[hi]);
+                let p = mesh.verts[lo].lerp(mesh.verts[hi], t);
+                let ek = (key(mesh.verts[lo]), key(mesh.verts[hi]));
+                crossing.entry(ek).or_insert([p.dot(plane.u), p.dot(plane.v)]);
+                ends.push(ek);
+                edge_pts.push(p);
             }
-            if let Some(ni) = next_idx {
-                used[ni] = true;
-                cur = segs[ni].1;
-            } else {
-                break;
+            if ends.len() != 2 {
+                continue;
             }
+            let normal = (mesh.verts[tri[1]] - mesh.verts[tri[0]]).cross(mesh.verts[tri[2]] - mesh.verts[tri[0]]);
+            let outward = (edge_pts[1] - edge_pts[0]).cross(facing);
+            segs.push(if outward.dot(normal) >= 0.0 { (ends[0], ends[1]) } else { (ends[1], ends[0]) });
         }
     }
 
-    SectionReport {
-        z,
-        area: 0.5 * area2.abs(),
-        perimeter,
-        loops,
-        bbox_min: [min_x, min_y],
-        bbox_max: [max_x, max_y],
-        size: [max_x - min_x, max_y - min_y],
+    let mut starts: HashMap<(Key, Key), Vec<usize>> = HashMap::new();
+    for (i, s) in segs.iter().enumerate() {
+        starts.entry(s.0).or_default().push(i);
     }
+    let mut used = vec![false; segs.len()];
+    let mut loops = Vec::new();
+    for first in 0..segs.len() {
+        if used[first] {
+            continue;
+        }
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        let mut cur = Some(first);
+        while let Some(i) = cur {
+            used[i] = true;
+            pts.push(crossing[&segs[i].0]);
+            cur = starts.get(&segs[i].1).and_then(|c| c.iter().copied().find(|&j| !used[j]));
+        }
+        let pts = simplify_loop(pts);
+        if pts.len() >= 3 {
+            loops.push(pts);
+        }
+    }
+    loops
+}
+
+fn simplify_loop(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let scale = pts.iter().fold(0.0f64, |m, p| m.max(p[0].abs()).max(p[1].abs())).max(1.0);
+    let tol = 1e-9 * scale;
+    pts.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < tol);
+    loop {
+        let n = pts.len();
+        if n < 3 {
+            return pts;
+        }
+        let drop = (0..n).find(|&i| {
+            let (p, c, q) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+            let (a, b) = ((c[0] - p[0], c[1] - p[1]), (q[0] - c[0], q[1] - c[1]));
+            let cross = a.0 * b.1 - a.1 * b.0;
+            let dot = a.0 * b.0 + a.1 * b.1;
+            dot > 0.0 && cross.abs() <= 1e-9 * a.0.hypot(a.1) * b.0.hypot(b.1)
+        });
+        match drop {
+            Some(i) => {
+                pts.remove(i);
+            }
+            None => return pts,
+        }
+    }
+}
+
+/// Exact 2D cross-section query for an arbitrary `plane`: net area, perimeter, loop count, and in-plane bounds.
+pub fn section_plane(mesh: &PolyMesh, plane: &SectionPlane) -> SectionReport {
+    SectionReport::from_loops(plane, &section_loops(mesh, plane))
+}
+
+/// Exact 2D horizontal cross-section query at elevation `Z = z`.
+pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
+    let plane = SectionPlane::axis('z', z).expect("axis 'z' is valid");
+    section_plane(mesh, &plane)
 }
 
 /// Align `mesh`'s `min`, `center`, or `max` coordinate along `axis` ('x'|'y'|'z') to `target`.

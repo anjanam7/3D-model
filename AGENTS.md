@@ -33,7 +33,7 @@ Add to your MCP client config (Claude Code, Cursor, Codex, Antigravity, etc.) �
 | `eval` | Execute transactional `Forma-Pipe` code (`strict: true` auto-rolls back any non-manifold result); returns a ~100-token spatial diff (`WT`, `NM`, `g` genus, `vol`, `bbox`, `size`, tags). |
 | `inspect` | Inspect current scene invariants and bounding boxes without mutating state. |
 | `tx` | O(1) copy-on-write state control: `checkpoint`, `rollback`, `undo`, `reset`. |
-| `export` | Export to `.glb` (glTF 2.0 Y-up, PBR + UVs), faceted `.step` (planar faces), `.3mf`, `.stl`, `.obj`, or render a zero-GPU 4-view studio `.png` preview (`~20–75 KB`). |
+| `export` | Export to `.glb` (glTF 2.0 Y-up, PBR + UVs), faceted `.step` (planar faces), `.3mf`, `.stl`, `.obj`, a dimensioned `.svg` blueprint (or, with `section="z=0.5"`, a hatched section view), or render a zero-GPU 4-view studio `.png` preview (`~20–75 KB`). |
 
 ---
 
@@ -72,9 +72,10 @@ query: section(part, z=0.000): loops=6 area=6.4393 perim=21.4096 xy=[-2.000,-1.0
 2. **Verify Invariants Immediately**: Check `WT=ok NM=0 B=0`, bounding box `size=[x,y,z]`, volume `vol`, and Euler genus `g` (e.g., `g=1` confirms a mug handle or bore is open; `g=5` confirms 5 through-holes).
 3. **Run Geometric Checks When Assembling Parts**:
    - `clearance(part_a, part_b)` verifies exact minimum surface distance and catches collisions.
-   - `section(part, z)` verifies cross-section loop count and wall area at any height `z`.
-4. **Optional Visual Check for VLMs**: Render a 4-view (`Front / Right / Top / Iso`) studio preview via `--render preview.png` or `export(path="preview.png")` in ~4 ms with zero GPU, then inspect the image.
-5. **Safe Exploration**: Use `tx(action="checkpoint", tag="v1")` before risky boolean/bevel steps and `tx(action="rollback", tag="v1")` on error.
+   - `section(part, z)` verifies cross-section loop count and wall area at any height `z` (also `x=`, `y=`, or `normal=(nx,ny,nz), offset=`).
+4. **Section Views for Walls & Internal Clearances**: `forma draw --section z=0.5 --out cut.svg` (MCP: `export(path="cut.svg", section="z=0.5")`) cuts the part by a plane and draws hatched cut faces with a labeled grid and dimensions. Pass `--part NAME` / `part=` to pick the part; union several parts first (`asm = case | add(board)`) to see them together. See `inspect(topic="section")`.
+5. **Optional Visual Check for VLMs**: Render a 4-view (`Front / Right / Top / Iso`) studio preview via `--render preview.png` or `export(path="preview.png")` in ~4 ms with zero GPU, then inspect the image.
+6. **Safe Exploration**: Use `tx(action="checkpoint", tag="v1")` before risky boolean/bevel steps and `tx(action="rollback", tag="v1")` on error.
 
 ---
 

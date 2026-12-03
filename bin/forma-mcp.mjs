@@ -45,12 +45,13 @@ function buildToolsSchema(specPipe) {
     },
     {
       name: "export",
-      description: "Export to .glb/.step/.3mf/.stl/.obj/.svg or 2x2 studio preview .png.",
+      description: "Export to .glb/.step/.3mf/.stl/.obj/.svg or 2x2 studio preview .png. .svg + section (x|y|z=OFFSET | NX,NY,NZ@OFFSET) = hatched section view.",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string" },
           part: { type: "string" },
+          section: { type: "string" },
           size: { type: "integer" },
         },
         required: ["path"],
@@ -91,14 +92,15 @@ async function handleToolCall(session, name, args) {
       const ext = extname(p).replace(/^\./, "").toLowerCase();
       const size = Number.isInteger(args.size) ? args.size : 512;
       const t0 = performance.now();
-      const bytes = session.exportBytes(ext, { part, size });
+      const section = typeof args.section === "string" ? args.section : "";
+      const bytes = session.exportBytes(ext, { part, size, section });
       await writeFile(p, bytes);
       const ms = performance.now() - t0;
       if (ext === "png") {
         return [false, `OK rendered ${size}x${size} quad preview '${p}' [${ms.toFixed(2)}ms]`];
       }
       if (ext === "svg") {
-        return [false, `OK drew engineering blueprint '${p}' [${ms.toFixed(2)}ms]`];
+        return [false, `OK drew ${section ? "section view" : "engineering blueprint"} '${p}' [${ms.toFixed(2)}ms]`];
       }
       const inv = session.invariants(part);
       return [

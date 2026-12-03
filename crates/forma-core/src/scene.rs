@@ -158,6 +158,14 @@ impl Scene {
         crate::render::write_blueprint_svg(&mesh, title, path).map_err(SceneError::OpFailed)
     }
 
+    /// Write a hatched section-view SVG of `part_opt` cut by `section` (`x|y|z=OFFSET` or `NX,NY,NZ@OFFSET`).
+    pub fn export_section_svg(&self, path: &Path, part_opt: Option<&str>, section: &str) -> Result<(), SceneError> {
+        let mesh = self.merged_mesh(part_opt)?;
+        let title = part_opt.or_else(|| self.last_part_name()).unwrap_or("forma_part");
+        let svg = crate::render::render_svg(&mesh, title, Some(section)).map_err(SceneError::OpFailed)?;
+        std::fs::write(path, svg).map_err(|e| SceneError::OpFailed(format!("write {}: {e}", path.display())))
+    }
+
     /// Export ALL named scene parts as separate glTF 2.0 nodes (with shared `Arc<PolyMesh>` instancing).
     pub fn export_scene_glb_bytes(&self, yup: bool) -> Result<Vec<u8>, SceneError> {
         let nodes: Vec<(&str, &Arc<PolyMesh>, [f64; 3])> = self
