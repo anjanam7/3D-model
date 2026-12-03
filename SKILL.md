@@ -79,6 +79,7 @@ EOF
 - **Booleans:** `add(b, at=)`, `cut(b, at=)`, `intersect(b)` — `at=[...]` runs fast batch CSG.
 - **Features:**
   - `bevel(edges, w, segs=1)` — semantic selectors: `vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `sharp`, `all` (never guess integer edge indices).
+  - `fillet(edges, r, segs=4)` — true constant-radius round (convex or concave) on any edges between planar faces; same selectors as `bevel`, plus `"between:top,front"` for one edge pair. Errors out (never silently clamps) if `r` is too large or a corner is unsupported. `bevel` stays the quick chamfer / Z-prism rounder.
   - `shell(t, open_top=true)` — hollow solid with wall thickness `t`.
   - `subsurf(levels=1, crease=false)` — Catmull-Clark subdivision (`crease=true` preserves sharp rims).
   - `extrude(faces, d)` | `inset(faces, amt, depth=0)` — face selectors: `top`, `bottom`, `sides`, `all`.
@@ -112,6 +113,16 @@ enclosure = box(3.0, 2.0, 1.0, z0=0)
   | mat("anodized_teal", color=(0.18, 0.56, 0.60), metallic=0.7, roughness=0.35)
 ```
 
+### Rounded Raspberry Pi 5 Case (mm)
+```forma
+case = box(92, 62, 24, z0=0)
+  | fillet(vertical, 6, segs=8)
+  | fillet(bottom_rim, 3, segs=6)
+  | shell(2.4, open_top=true)
+  | cut(box(8, 20, 8), at=[(-46, -8, 12)])
+  | cut(box(20, 8, 6), at=[(10, 31, 10)])
+```
+
 ### Helical Threaded Hex Bolt
 ```forma
 head = cyl(0.7, 0.4, segs=6, z0=0)
@@ -135,5 +146,6 @@ mug = body | add(handle)
 - **Through-cuts:** Always make cutting cylinders/boxes taller than the target solid (e.g., cut a `0.4`-thick plate with a `1.0`-tall cylinder) to avoid grazing coplanar ambiguity.
 - **Overlapping joins:** When joining two solids with `add()` (like a bolt head + thread or mug body + handle), overlap them slightly (`0.02` units) rather than kissing at an exact zero-thickness plane.
 - **Bevel order:** Apply `bevel(vertical, w)` *before* `shell(t)` when hollowing an enclosure so inner and outer walls stay clean and uniform.
+- **Fillet order & limits:** Round edges *before* `shell(t)` and before cutting holes into the filleted faces (a face with a hole cannot be re-split into corners). `fillet` supports 1-3 filleted edges per 3-face corner (box/prism style corners, any face angles, convex or concave but not mixed at one corner); anything else returns a clear `fillet:` error. Keep `r` below half the shortest adjacent face/edge, and use `segs=6..8` for smooth renders.
 - **Batch multi-hole cuts:** Pass a coordinate list `cut(cyl(r, h), at=[(x1,y1,0), ...])` instead of chaining separate `cut()` calls — it is faster and produces cleaner topology.
 - **Strict verification:** Never deliver a mesh that fails `--strict` (`WT=ok NM=0`). If a boolean fails, adjust cutter clearance/overlap or roll back with `tx(action="undo")`.
