@@ -365,6 +365,7 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
         }
     }
 
+    let mut any_strength = false;
     let mats_json = if has_mats {
         let mut s = String::from(r#","materials":["#);
         for (i, mat) in mesh.materials.iter().enumerate() {
@@ -375,10 +376,18 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
             let base_tex = base_img.map(|t| format!(r#","baseColorTexture":{{"index":{t}}}"#)).unwrap_or_default();
             let mut extra = String::new();
             if mat.emissive.iter().any(|&c| c != 0.0) || emit_img.is_some() {
+                // emissiveFactor is limited to 0..1; brighter glows move the excess into
+                // KHR_materials_emissive_strength.
+                let peak = mat.emissive.iter().fold(0.0f32, |a, &c| a.max(c));
+                let k = if peak > 1.0 { peak } else { 1.0 };
                 extra.push_str(&format!(
                     r#","emissiveFactor":[{},{},{}]"#,
-                    mat.emissive[0], mat.emissive[1], mat.emissive[2]
+                    mat.emissive[0] / k, mat.emissive[1] / k, mat.emissive[2] / k
                 ));
+                if k > 1.0 {
+                    extra.push_str(&format!(r#","extensions":{{"KHR_materials_emissive_strength":{{"emissiveStrength":{k}}}}}"#));
+                    any_strength = true;
+                }
             }
             if let Some(t) = emit_img {
                 extra.push_str(&format!(r#","emissiveTexture":{{"index":{t}}}"#));
@@ -403,11 +412,20 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
     } else {
         String::new()
     };
-    let ext_json = if any_webp {
-        r#","extensionsUsed":["EXT_texture_webp"],"extensionsRequired":["EXT_texture_webp"]"#
-    } else {
-        ""
-    };
+    let mut used: Vec<&str> = Vec::new();
+    if any_webp {
+        used.push(r#""EXT_texture_webp""#);
+    }
+    if any_strength {
+        used.push(r#""KHR_materials_emissive_strength""#);
+    }
+    let mut ext_json = String::new();
+    if !used.is_empty() {
+        ext_json = format!(r#","extensionsUsed":[{}]"#, used.join(","));
+    }
+    if any_webp {
+        ext_json.push_str(r#","extensionsRequired":["EXT_texture_webp"]"#);
+    }
 
     let (mut scene_nodes, mut nodes_json, mut rig_tail) = ("[0]".to_string(), r#"[{"mesh":0,"name":"forma_mesh"}]"#.to_string(), String::new());
     if let Some(r) = &rig_json {

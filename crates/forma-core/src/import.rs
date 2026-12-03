@@ -691,6 +691,12 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                             a[2].as_f64().unwrap_or(0.0) as f32,
                         ])
                         .unwrap_or([0.0; 3]);
+                    let strength = mval
+                        .pointer("/extensions/KHR_materials_emissive_strength/emissiveStrength")
+                        .and_then(|v| v.as_f64())
+                        .filter(|s| s.is_finite() && *s >= 0.0)
+                        .unwrap_or(1.0) as f32;
+                    let emissive = emissive.map(|c| c * strength);
                     let base_color_tex = read_texture(pbr.and_then(|p| p.get("baseColorTexture")), &gltf, buffer_views, bin, &mut tex_cache, &mut view_cache, &mut tex_budget);
                     let emissive_tex = read_texture(mval.get("emissiveTexture"), &gltf, buffer_views, bin, &mut tex_cache, &mut view_cache, &mut tex_budget);
                     let slot = out.materials.len() as u16;

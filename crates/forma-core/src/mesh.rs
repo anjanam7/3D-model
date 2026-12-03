@@ -301,6 +301,39 @@ impl PolyMesh {
         }
     }
 
+    /// Recolour and/or light up the faces chosen by `sel`. Each affected material is copied, keeping
+    /// its textures (a recolour sets the base-colour factor, which tints a texture), and `emissive`
+    /// becomes a uniform glow on the copy. Returns how many faces changed.
+    pub fn paint(&mut self, sel: &PaintSelect, color: Option<[f32; 3]>, emissive: Option<[f32; 3]>) -> usize {
+        if self.materials.is_empty() {
+            self.materials.push(Material::default());
+        }
+        let picked: Vec<usize> = (0..self.faces.len()).filter(|&fi| sel.matches(self, fi)).collect();
+        let mut remap: std::collections::HashMap<u16, u16> = std::collections::HashMap::new();
+        for &fi in &picked {
+            let old = self.faces[fi].mat_id.min(self.materials.len() as u16 - 1);
+            let new = match remap.get(&old) {
+                Some(&n) => n,
+                None => {
+                    let mut m = self.materials[old as usize].clone();
+                    m.name = format!("{}_paint", m.name);
+                    if let Some(c) = color {
+                        m.color = [c[0], c[1], c[2], m.color[3]];
+                    }
+                    if let Some(e) = emissive {
+                        m.emissive = e;
+                        m.emissive_tex = None;
+                    }
+                    let n = self.add_material(m);
+                    remap.insert(old, n);
+                    n
+                }
+            };
+            self.faces[fi].mat_id = new;
+        }
+        picked.len()
+    }
+
     pub fn alloc_lineage(&mut self) -> LineageId {
         let id = self.next_lineage;
         self.next_lineage += 1;
@@ -770,4 +803,43 @@ fn point_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -
     let s2 = (c.0 - b.0) * (p.1 - b.1) - (c.1 - b.1) * (p.0 - b.0);
     let s3 = (a.0 - c.0) * (p.1 - c.1) - (a.1 - c.1) * (p.0 - c.0);
     s1 >= -1e-12 && s2 >= -1e-12 && s3 >= -1e-12
+}
+
+/// Which faces [`PolyMesh::paint`] changes: a face is chosen when every given test passes.
+#[derive(Debug, Clone, Default)]
+pub struct PaintSelect {
+    /// World box (min, max) that must contain the face centroid.
+    pub bbox: Option<(Vec3, Vec3)>,
+    /// UV rectangle (min, max) that must contain the face's mean UV (glTF convention, v down).
+    pub uv: Option<([f32; 2], [f32; 2])>,
+    /// Semantic tag the face must carry.
+    pub tag: Option<String>,
+}
+
+impl PaintSelect {
+    fn matches(&self, m: &PolyMesh, fi: usize) -> bool {
+        let f = &m.faces[fi];
+        if let Some(t) = &self.tag {
+            if !f.has_tag(t) {
+                return false;
+            }
+        }
+        if let Some((lo, hi)) = self.bbox {
+            let c = m.face_centroid(fi);
+            if c.x < lo.x || c.y < lo.y || c.z < lo.z || c.x > hi.x || c.y > hi.y || c.z > hi.z {
+                return false;
+            }
+        }
+        if let Some((lo, hi)) = self.uv {
+            if f.uvs.is_empty() || f.uvs.len() != f.verts.len() {
+                return false;
+            }
+            let n = f.uvs.len() as f32;
+            let (u, v) = (f.uvs.iter().map(|t| t[0]).sum::<f32>() / n, f.uvs.iter().map(|t| t[1]).sum::<f32>() / n);
+            if u < lo[0] || v < lo[1] || u > hi[0] || v > hi[1] {
+                return false;
+            }
+        }
+        true
+    }
 }

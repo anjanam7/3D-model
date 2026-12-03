@@ -431,6 +431,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "decimate" | "lod" => &["ratio", "faces", "target_faces"],
         "smooth" => &["angle", "weighted"],
         "textures" | "tex" => &["max", "format", "quality", "q"],
+        "paint" => &["color", "emissive", "strength", "box", "uv", "faces", "tag"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
         "unwrap" | "uv" => &["angle", "margin"],
@@ -815,7 +816,7 @@ impl<'a> Parser<'a> {
             | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate" | "rot"
             | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
-            | "mat" | "material" | "color"
+            | "mat" | "material" | "color" | "paint"
             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "remesh" | "bisect" => {
                 if pos.is_empty() {
@@ -1377,6 +1378,42 @@ impl<'a> Parser<'a> {
                 let quality = kw.get("quality").or_else(|| kw.get("q")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(85.0);
                 forma_core::texture::resize_mesh_textures(&mut mesh, max.clamp(1.0, 16384.0) as u32, format, quality as f32)
                     .map_err(|e| format!("{ctx}: {e}"))?;
+                Ok(mesh)
+            }
+            "paint" => {
+                let ends = |v: &Val| -> Result<(Vec3, Vec3), String> {
+                    let pts = v.as_vec3_list(&ctx)?;
+                    if pts.len() != 2 {
+                        return Err(format!("{ctx}: box expects [(x0,y0,z0), (x1,y1,z1)]"));
+                    }
+                    Ok((pts[0].min(pts[1]), pts[0].max(pts[1])))
+                };
+                let bbox = kw.get("box").map(ends).transpose()?;
+                let uv = match kw.get("uv") {
+                    Some(v) => match v.as_vec2_list(&ctx)?.as_slice() {
+                        [(u0, v0), (u1, v1)] => Some((
+                            [u0.min(*u1) as f32, v0.min(*v1) as f32],
+                            [u0.max(*u1) as f32, v0.max(*v1) as f32],
+                        )),
+                        _ => return Err(format!("{ctx}: uv expects [(u0,v0), (u1,v1)]")),
+                    },
+                    None => None,
+                };
+                let tag = kw.get("faces").or_else(|| kw.get("tag")).map(|v| v.as_str(&ctx).map(str::to_string)).transpose()?;
+                if bbox.is_none() && uv.is_none() && tag.is_none() {
+                    return Err(format!("{ctx}: choose faces with box=, uv= and/or faces="));
+                }
+                let rgb = |v: &Val| v.as_vec3(&ctx).map(|c| [c.x as f32, c.y as f32, c.z as f32]);
+                let color = kw.get("color").or_else(|| pos.first()).map(rgb).transpose()?;
+                let strength = kw.get("strength").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0) as f32;
+                let emissive = kw.get("emissive").map(rgb).transpose()?.map(|e| e.map(|c| c * strength));
+                if color.is_none() && emissive.is_none() {
+                    return Err(format!("{ctx}: give color=(r,g,b) and/or emissive=(r,g,b)"));
+                }
+                let n = mesh.paint(&forma_core::PaintSelect { bbox, uv, tag }, color, emissive);
+                if n == 0 {
+                    return Err(format!("{ctx}: the selection matched no faces"));
+                }
                 Ok(mesh)
             }
             "smooth" => {
