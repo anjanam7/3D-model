@@ -169,3 +169,67 @@ fn real_asset_bind_pose_and_clip_bounds() {
         }
     }
 }
+
+/// Max over `a`'s vertices of the distance to the nearest vertex of `b` (vertex order may differ).
+fn cloud_dist(a: &PolyMesh, b: &PolyMesh) -> f64 {
+    a.verts.iter().map(|p| b.verts.iter().map(|q| (*p - *q).len()).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max)
+}
+
+#[test]
+fn skinned_export_round_trips_and_poses_identically() {
+    use forma_core::export::write_glb_bytes;
+    let mut m = read_glb_bytes(&rigged_bar()).unwrap();
+    m.scale(Vec3::new(1.5, 1.5, 1.5));
+    m.rotate_deg(0.0, 0.0, 40.0);
+    m.translate(Vec3::new(0.3, 0.2, 0.1));
+    let back = read_glb_bytes(&write_glb_bytes(&m, true).unwrap()).unwrap();
+    let skin = back.skin.as_ref().expect("export keeps the skin");
+    assert_eq!(skin.rig.clips.len(), 1);
+    assert!((skin.rig.clips[0].duration - 1.0).abs() < 1e-6);
+    for t in [0.0, 0.25, 0.6, 1.0] {
+        for in_place in [false, true] {
+            let (a, b) = (posed(&m, Some(0), t, in_place).unwrap(), posed(&back, Some(0), t, in_place).unwrap());
+            let d = cloud_dist(&a, &b).max(cloud_dist(&b, &a));
+            assert!(d < 1e-5, "t={t} in_place={in_place}: {d}");
+        }
+    }
+}
+
+#[test]
+fn blending_influences_keeps_four_and_renormalises() {
+    use forma_core::skin::blend_influences;
+    let a = ([1u16, 2, 3, 0], [0.5f32, 0.3, 0.2, 0.0]);
+    let b = ([4u16, 2, 5, 6], [0.4f32, 0.3, 0.2, 0.1]);
+    let (j, w) = blend_influences(a, b, 0.5);
+    assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+    assert_eq!(j[0], 2, "shared joint 2 adds up and ranks first: {j:?} {w:?}");
+    assert!(w.windows(2).all(|p| p[0] >= p[1]));
+}
+
+/// Opt-in: decimate a real rigged asset, export, re-import, and check every clip still poses
+/// close to the full-resolution mesh. `FORMA_RIG_GLB=path cargo test -- --nocapture decimated`.
+#[test]
+fn real_asset_decimated_export_still_animates() {
+    use forma_core::export::write_glb_bytes;
+    let Ok(path) = std::env::var("FORMA_RIG_GLB") else { return };
+    let m = read_glb_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let d = forma_core::ops::decimate_mesh(&m, 0.5, Some(5000), 1).unwrap();
+    let back = read_glb_bytes(&write_glb_bytes(&d, true).unwrap()).unwrap();
+    assert!(back.skin.is_some());
+    let n = back.skin.as_ref().unwrap().rig.clips.len();
+    // Decimation itself moves vertices (optimal collapse points); posing must not add to that.
+    let base = cloud_dist(&posed(&back, None, 0.0, false).unwrap(), &posed(&m, None, 0.0, false).unwrap());
+    println!("bind pose: max vertex offset from decimation alone {base:.4} m");
+    for ci in 0..n {
+        let dur = back.skin.as_ref().unwrap().rig.clips[ci].duration;
+        for k in 0..6 {
+            let t = dur * k as f64 / 6.0;
+            let (full, low) = (posed(&m, Some(ci), t, false).unwrap(), posed(&back, Some(ci), t, false).unwrap());
+            let dist = cloud_dist(&low, &full);
+            let (a, b) = (full.aabb(), low.aabb());
+            let grow = (b.max - a.max).len().max((b.min - a.min).len());
+            println!("clip {ci} t={t:.2}: max vertex offset {dist:.4} m, bbox change {grow:.4} m");
+            assert!(dist < base + 0.02 && grow < 0.02, "clip {ci} t={t}: offset {dist} (bind {base}), bbox {grow}");
+        }
+    }
+}

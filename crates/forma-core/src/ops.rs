@@ -1738,6 +1738,9 @@ pub fn decimate_mesh(
     let ratio = target_ratio.clamp(0.05, 1.0);
     // Triangulate into working mesh
     let mut verts: Vec<Vec3> = mesh.verts.clone();
+    // Skin influences follow collapses (blended by where the new point sits on the edge).
+    let skin = mesh.skin.as_ref().filter(|s| s.joints.len() == mesh.verts.len() && s.weights.len() == mesh.verts.len());
+    let mut infl: Option<Vec<([u16; 4], [f32; 4])>> = skin.map(|s| s.joints.iter().copied().zip(s.weights.iter().copied()).collect());
     let mut tris: Vec<([usize; 3], u16, SmallVec<[String; 2]>)> = Vec::new();
     // UV-aware mode: every face carries per-corner UVs, so collapses must respect UV seams.
     let has_uv = mesh.faces.iter().all(|f| f.uvs.len() == f.verts.len());
@@ -2084,6 +2087,11 @@ pub fn decimate_mesh(
 
         // Perform collapse: merge rem into keep at new_p
         let (u, v) = (keep, rem);
+        if let Some(inf) = infl.as_mut() {
+            let d = verts[v] - verts[u];
+            let t = if d.len_sq() > 1e-30 { ((new_p - verts[u]).dot(d) / d.len_sq()).clamp(0.0, 1.0) } else { 0.5 };
+            inf[u] = crate::skin::blend_influences(inf[u], inf[v], t as f32);
+        }
         verts[u] = new_p;
         quadrics[u] = quadrics[u].add(&quadrics[v]);
         alive_vert[v] = false;
@@ -2141,6 +2149,7 @@ pub fn decimate_mesh(
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
     let mut remap: Vec<Option<usize>> = vec![None; verts.len()];
+    let mut out_infl: Vec<([u16; 4], [f32; 4])> = Vec::new();
     for (ti, (t, mat_id, tags)) in tris.into_iter().enumerate() {
         if !alive_tri[ti] { continue; }
         let mut nv = SmallVec::<[usize; 4]>::new();
@@ -2150,6 +2159,9 @@ pub fn decimate_mesh(
                 None => {
                     let id = out.add_vert(verts[vi]);
                     remap[vi] = Some(id);
+                    if let Some(inf) = &infl {
+                        out_infl.push(inf[vi]);
+                    }
                     id
                 }
             };
@@ -2164,6 +2176,15 @@ pub fn decimate_mesh(
     }
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    if let (Some(s), true) = (skin, infl.is_some() && out_infl.len() == out.verts.len()) {
+        out.skin = Some(crate::skin::Skin {
+            rig: s.rig.clone(),
+            root: s.root,
+            bind_fix: s.bind_fix,
+            joints: out_infl.iter().map(|e| e.0).collect(),
+            weights: out_infl.iter().map(|e| e.1).collect(),
+        });
+    }
     out.ensure_outward_winding();
     Ok(out)
 }

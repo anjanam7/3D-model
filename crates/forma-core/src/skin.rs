@@ -155,6 +155,9 @@ fn decompose(m: &Mat4) -> ([f64; 3], [f64; 4], [f64; 3]) {
     (t, quat_normalize(q), s)
 }
 
+/// Deepest node hierarchy accepted; deeper chains are detached (hostile-input guard).
+pub const MAX_RIG_DEPTH: usize = 256;
+
 #[derive(Debug, Clone)]
 pub struct RigNode {
     pub name: String,
@@ -281,22 +284,45 @@ impl Rig {
         })
     }
 
+    /// Validate the hierarchy in linear time (break parent cycles, detach chains deeper than
+    /// [`MAX_RIG_DEPTH`]) and order nodes parents-first for pose evaluation.
     pub(crate) fn finish(&mut self) {
         let n = self.nodes.len();
-        let mut depth = vec![usize::MAX; n];
-        fn depth_of(i: usize, nodes: &[RigNode], depth: &mut [usize], guard: usize) -> usize {
-            if depth[i] != usize::MAX {
-                return depth[i];
-            }
-            let d = match nodes[i].parent {
-                Some(p) if guard < nodes.len() => depth_of(p, nodes, depth, guard + 1) + 1,
-                _ => 0,
-            };
-            depth[i] = d;
-            d
+        for nd in &mut self.nodes {
+            nd.parent = nd.parent.filter(|&p| p < n);
         }
-        for i in 0..n {
-            depth_of(i, &self.nodes, &mut depth, 0);
+        const TODO: usize = usize::MAX;
+        const ON_PATH: usize = usize::MAX - 1;
+        let mut depth = vec![TODO; n];
+        let mut path: Vec<usize> = Vec::new();
+        for start in 0..n {
+            // Walk up until a node with a known depth, a root, or a node already on this path.
+            let mut cur = start;
+            while depth[cur] == TODO {
+                depth[cur] = ON_PATH;
+                path.push(cur);
+                match self.nodes[cur].parent {
+                    Some(p) if depth[p] == ON_PATH => {
+                        self.nodes[cur].parent = None; // cycle: cut it here
+                        break;
+                    }
+                    Some(p) => cur = p,
+                    None => break,
+                }
+            }
+            // Assign depths top-down along the path.
+            while let Some(i) = path.pop() {
+                let d = match self.nodes[i].parent {
+                    Some(p) => depth[p] + 1,
+                    None => 0,
+                };
+                if d > MAX_RIG_DEPTH {
+                    self.nodes[i].parent = None;
+                    depth[i] = 0;
+                } else {
+                    depth[i] = d;
+                }
+            }
         }
         let mut order: Vec<usize> = (0..n).collect();
         order.sort_by_key(|&i| depth[i]);
@@ -437,7 +463,7 @@ pub fn posed(mesh: &PolyMesh, clip: Option<usize>, t: f64, in_place: bool) -> Re
                 continue;
             }
             if let Some(m) = jm.get(js[k] as usize) {
-                p = p + mat_point(m, *v) * w;
+                p += mat_point(m, *v) * w;
                 wsum += w;
             }
         }
@@ -545,19 +571,6 @@ pub(crate) fn read_rig(gltf: &Value, accessors: &[Value], buffer_views: &[Value]
             }
         }
     }
-    // Break any parent cycle so pose evaluation terminates.
-    for i in 0..rig.nodes.len() {
-        let mut seen = 0;
-        let mut cur = rig.nodes[i].parent;
-        while let Some(p) = cur {
-            seen += 1;
-            if p == i || seen > rig.nodes.len() {
-                rig.nodes[i].parent = None;
-                break;
-            }
-            cur = rig.nodes[p].parent;
-        }
-    }
     for (ai, a) in gltf.get("animations").and_then(|v| v.as_array()).into_iter().flatten().enumerate() {
         let samplers = a.get("samplers").and_then(|v| v.as_array()).unwrap_or(&empty);
         let mut clip = Clip { name: a.get("name").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| format!("clip{ai}")), start: 0.0, duration: 0.0, channels: Vec::new() };
@@ -598,4 +611,191 @@ pub(crate) fn read_rig(gltf: &Value, accessors: &[Value], buffer_views: &[Value]
     }
     rig.finish();
     Ok(rig)
+}
+
+// ---- glTF writing ---------------------------------------------------------------------------
+
+/// JSON fragments for a skinned GLB, produced by [`write_gltf_rig`].
+pub(crate) struct GltfRig {
+    /// Extra attributes per primitive, e.g. `,"JOINTS_0":5,"WEIGHTS_0":6`.
+    pub attrs: Vec<String>,
+    /// Extra bufferViews and accessors, each item preceded by a comma.
+    pub bviews: String,
+    pub accs: String,
+    /// Complete `"nodes":[...]` and `"scenes":[...]` values.
+    pub nodes: String,
+    pub scene_nodes: String,
+    /// `,"skins":[...]` and `,"animations":[...]`.
+    pub skins: String,
+    pub anims: String,
+}
+
+fn fmt_f(x: f64) -> String {
+    let v = x as f32;
+    if v == v.trunc() && v.abs() < 1e7 { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+/// Append the skin and animation data for exported primitives (`srcs[p][i]` = mesh vertex of
+/// vertex `i` of primitive `p`) to `bin`, numbering new bufferViews from `bv0` and accessors from
+/// `acc0`. `yup` and `scale` (metres per model unit) match the vertex conversion the writer applied.
+pub(crate) fn write_gltf_rig(skin: &Skin, srcs: &[&[usize]], bin: &mut Vec<u8>, bv0: usize, acc0: usize, yup: bool, scale: f64) -> GltfRig {
+    let rig = &skin.rig;
+    let n = rig.nodes.len();
+    let (exp, exp_inv) = if yup { (ZUP_TO_YUP, YUP_TO_ZUP) } else { (IDENTITY, IDENTITY) };
+    let uniform = |k: f64| [[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let (exp, exp_inv) = (mat_mul(&uniform(scale), &exp), mat_mul(&exp_inv, &uniform(1.0 / scale)));
+    let wrapper = n; // node holding the forma-world placement above the rig's roots
+    let mesh_node = n + 1;
+
+    // Joint table with duplicates merged; joints without a node hang off the wrapper.
+    let mut table: Vec<(usize, Mat4)> = Vec::new();
+    let mut seen: std::collections::HashMap<(usize, [u64; 16]), u16> = std::collections::HashMap::new();
+    let remap: Vec<u16> = rig
+        .joints
+        .iter()
+        .map(|(node, ibm)| {
+            let node = if *node < n { *node } else { wrapper };
+            let ibm = mat_mul(&mat_mul(ibm, &skin.bind_fix), &exp_inv);
+            let key = (node, mat_to_gltf(&ibm).map(f64::to_bits));
+            *seen.entry(key).or_insert_with(|| {
+                table.push((node, ibm));
+                (table.len() - 1) as u16
+            })
+        })
+        .collect();
+
+    let mut bviews = String::new();
+    let mut accs = String::new();
+    let (mut bv, mut acc) = (bv0, acc0);
+    let mut add = |bytes: &[u8], target: Option<u32>, acc_json: String, bin: &mut Vec<u8>, bviews: &mut String, accs: &mut String| -> usize {
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let tgt = target.map(|t| format!(r#","target":{t}"#)).unwrap_or_default();
+        bviews.push_str(&format!(r#",{{"buffer":0,"byteOffset":{},"byteLength":{}{tgt}}}"#, bin.len(), bytes.len()));
+        bin.extend_from_slice(bytes);
+        accs.push_str(&format!(r#",{{"bufferView":{bv},{acc_json}}}"#));
+        bv += 1;
+        acc += 1;
+        acc - 1
+    };
+    let f32s = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+
+    // Vertex influences, one JOINTS_0/WEIGHTS_0 pair per primitive.
+    let mut attrs = Vec::with_capacity(srcs.len());
+    for src in srcs {
+        let mut jb: Vec<u8> = Vec::with_capacity(src.len() * 8);
+        let mut wv: Vec<f32> = Vec::with_capacity(src.len() * 4);
+        for &vi in *src {
+            let (j, w) = normalize_influences((0..4).map(|k| (remap.get(skin.joints[vi][k] as usize).copied().unwrap_or(0), skin.weights[vi][k])).collect());
+            for jk in j {
+                jb.extend_from_slice(&jk.to_le_bytes());
+            }
+            wv.extend_from_slice(&w);
+        }
+        let a_j = add(&jb, Some(34962), format!(r#""componentType":5123,"count":{},"type":"VEC4""#, src.len()), bin, &mut bviews, &mut accs);
+        let a_w = add(&f32s(&wv), Some(34962), format!(r#""componentType":5126,"count":{},"type":"VEC4""#, src.len()), bin, &mut bviews, &mut accs);
+        attrs.push(format!(r#","JOINTS_0":{a_j},"WEIGHTS_0":{a_w}"#));
+    }
+    let ibm: Vec<f32> = table.iter().flat_map(|e| mat_to_gltf(&e.1).map(|x| x as f32)).collect();
+    let a_ibm = add(&f32s(&ibm), None, format!(r#""componentType":5126,"count":{},"type":"MAT4""#, table.len()), bin, &mut bviews, &mut accs);
+
+    // Nodes: the rig as imported, a wrapper with the placement, and the skinned mesh at the root.
+    let json_str = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+    for (i, nd) in rig.nodes.iter().enumerate() {
+        children[nd.parent.filter(|&p| p < n).unwrap_or(wrapper)].push(i);
+    }
+    let list = |v: &[usize]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+    let mut nodes: Vec<String> = Vec::with_capacity(n + 2);
+    for (i, nd) in rig.nodes.iter().enumerate() {
+        let mut s = format!(r#"{{"name":"{}""#, json_str(&nd.name));
+        if nd.t != [0.0; 3] {
+            s.push_str(&format!(r#","translation":[{}]"#, nd.t.map(fmt_f).join(",")));
+        }
+        if nd.r != [0.0, 0.0, 0.0, 1.0] {
+            s.push_str(&format!(r#","rotation":[{}]"#, nd.r.map(fmt_f).join(",")));
+        }
+        if nd.s != [1.0; 3] {
+            s.push_str(&format!(r#","scale":[{}]"#, nd.s.map(fmt_f).join(",")));
+        }
+        if !children[i].is_empty() {
+            s.push_str(&format!(r#","children":[{}]"#, list(&children[i])));
+        }
+        s.push('}');
+        nodes.push(s);
+    }
+    let place = mat_mul(&exp, &skin.root);
+    let mut w = String::from(r#"{"name":"forma_rig""#);
+    if place != IDENTITY {
+        w.push_str(&format!(r#","matrix":[{}]"#, mat_to_gltf(&place).map(fmt_f).join(",")));
+    }
+    if !children[wrapper].is_empty() {
+        w.push_str(&format!(r#","children":[{}]"#, list(&children[wrapper])));
+    }
+    w.push('}');
+    nodes.push(w);
+    nodes.push(r#"{"name":"forma_mesh","mesh":0,"skin":0}"#.to_string());
+    let skins = format!(r#","skins":[{{"inverseBindMatrices":{a_ibm},"skeleton":{wrapper},"joints":[{}]}}]"#, list(&table.iter().map(|e| e.0).collect::<Vec<_>>()));
+
+    // Animations: one sampler per channel.
+    let mut anims: Vec<String> = Vec::new();
+    for clip in &rig.clips {
+        let (mut samplers, mut channels) = (Vec::new(), Vec::new());
+        for ch in &clip.channels {
+            let (lo, hi) = (ch.times[0], *ch.times.last().unwrap());
+            let a_in = add(&f32s(&ch.times), None, format!(r#""componentType":5126,"count":{},"type":"SCALAR","min":[{lo}],"max":[{hi}]"#, ch.times.len()), bin, &mut bviews, &mut accs);
+            let (ty, comps, path) = match ch.path {
+                Path::Translation => ("VEC3", 3, "translation"),
+                Path::Rotation => ("VEC4", 4, "rotation"),
+                Path::Scale => ("VEC3", 3, "scale"),
+            };
+            let per_key = if ch.interp == Interp::CubicSpline { 3 } else { 1 };
+            let count = ch.times.len() * per_key;
+            let a_out = add(&f32s(&ch.values[..count * comps]), None, format!(r#""componentType":5126,"count":{count},"type":"{ty}""#), bin, &mut bviews, &mut accs);
+            let interp = match ch.interp {
+                Interp::Linear => "LINEAR",
+                Interp::Step => "STEP",
+                Interp::CubicSpline => "CUBICSPLINE",
+            };
+            channels.push(format!(r#"{{"sampler":{},"target":{{"node":{},"path":"{path}"}}}}"#, samplers.len(), ch.node));
+            samplers.push(format!(r#"{{"input":{a_in},"output":{a_out},"interpolation":"{interp}"}}"#));
+        }
+        anims.push(format!(r#"{{"name":"{}","samplers":[{}],"channels":[{}]}}"#, json_str(&clip.name), samplers.join(","), channels.join(",")));
+    }
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    GltfRig {
+        attrs,
+        bviews,
+        accs,
+        nodes: format!("[{}]", nodes.join(",")),
+        scene_nodes: format!("[{wrapper},{mesh_node}]"),
+        skins,
+        anims: if anims.is_empty() { String::new() } else { format!(r#","animations":[{}]"#, anims.join(",")) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(parent: Option<usize>) -> RigNode {
+        RigNode { name: String::new(), parent, t: [0.0, 1.0, 0.0], r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] }
+    }
+
+    #[test]
+    fn hostile_hierarchies_are_bounded_without_recursion() {
+        // A 200k-long parent chain plus a 3-node cycle: no stack overflow, depth capped, cycle cut.
+        let n: usize = 200_000;
+        let mut rig = Rig { nodes: (0..n).map(|i| node(i.checked_sub(1))).collect(), ..Default::default() };
+        rig.nodes.extend([node(Some(n + 2)), node(Some(n)), node(Some(n + 1))]);
+        rig.finish();
+        assert!(rig.nodes[n..].iter().any(|nd| nd.parent.is_none()), "cycle is cut");
+        let g = rig.globals(None, 0.0);
+        // Node 300 sits 300 levels down but the chain was detached at MAX_RIG_DEPTH.
+        assert!(g[300][1][3] < MAX_RIG_DEPTH as f64 + 1.5);
+        assert_eq!(g[100][1][3], 101.0); // each node is 1 above its parent; the root is at 1
+    }
 }

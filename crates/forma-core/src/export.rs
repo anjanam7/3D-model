@@ -56,12 +56,15 @@ struct PackedGlbPrim {
     indices: Vec<u32>,
     bmin: [f32; 3],
     bmax: [f32; 3],
+    /// Mesh vertex of each exported vertex (filled for skinned meshes, which never weld two).
+    src: Vec<usize>,
 }
 
 /// Build per-material-group compacted, unconditionally welded triangle primitives with
 /// strictly unit-length normals for compact, engine-clean glTF 2.0 export.
 /// Positions are scaled by `scale` (`unit.meters_per_unit()`) to glTF metres.
-fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbPrim> {
+/// With `skinned`, vertices are only welded within one mesh vertex so each keeps its influences.
+fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64, skinned: bool) -> Vec<PackedGlbPrim> {
     use std::collections::HashMap;
     let pos_quant = 1e6 / scale.min(1.0).max(1e-12);
     let conv = |p: Vec3| -> [f32; 3] {
@@ -76,7 +79,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
     let num_groups = if has_mats { mesh.materials.len() } else { 1 };
     let corner_normals = mesh.compute_corner_normals();
 
-    type WeldKey = ([i64; 3], [i64; 3], [u32; 2]);
+    type WeldKey = ([i64; 3], [i64; 3], [u32; 2], usize);
     struct GroupBuilder {
         positions: Vec<[f32; 3]>,
         normals: Vec<[f32; 3]>,
@@ -84,6 +87,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
         indices: Vec<u32>,
         bmin: [f32; 3],
         bmax: [f32; 3],
+        src: Vec<usize>,
         cache: HashMap<WeldKey, u32>,
     }
 
@@ -95,6 +99,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             indices: Vec::new(),
             bmin: [f32::INFINITY; 3],
             bmax: [f32::NEG_INFINITY; 3],
+            src: Vec::new(),
             cache: HashMap::new(),
         })
         .collect();
@@ -154,6 +159,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                         (n[2] as f64 * 1e4).round() as i64,
                     ],
                     [uv_bits(uv[0]), uv_bits(uv[1])],
+                    if skinned { vi } else { 0 },
                 );
                 let idx = *grp.cache.entry(key).or_insert_with(|| {
                     let id = grp.positions.len() as u32;
@@ -164,6 +170,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     grp.positions.push(p);
                     grp.normals.push(n);
                     grp.uvs.push(uv);
+                    grp.src.push(vi);
                     id
                 });
                 tri_idx[slot] = idx;
@@ -186,6 +193,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             indices: g.indices,
             bmin: g.bmin,
             bmax: g.bmax,
+            src: g.src,
         })
         .collect()
 }
@@ -200,7 +208,8 @@ pub fn write_glb_bytes(mesh: &PolyMesh, yup: bool) -> Result<Vec<u8>, String> {
 /// so vertex positions are scaled from `unit` to metres (normals are unaffected).
 pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Result<Vec<u8>, String> {
     let has_mats = !mesh.materials.is_empty();
-    let prims = pack_glb_primitives(mesh, yup, unit.meters_per_unit());
+    let skin = mesh.skin.as_ref().filter(|s| s.joints.len() == mesh.verts.len() && s.weights.len() == mesh.verts.len());
+    let prims = pack_glb_primitives(mesh, yup, unit.meters_per_unit(), skin.is_some());
     if prims.is_empty() {
         return Err("cannot export empty mesh to GLB".into());
     }
@@ -325,6 +334,12 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
         bin.push(0);
     }
 
+    // Skin: joints/weights per primitive, then the rig's nodes, skin and clips (after the images).
+    let rig_json = skin.map(|s| {
+        let srcs: Vec<&[usize]> = prims.iter().map(|p| p.src.as_slice()).collect();
+        crate::skin::write_gltf_rig(s, &srcs, &mut bin, bv_idx + images.len(), acc_idx, yup, unit.meters_per_unit())
+    });
+
     let json_str = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"");
     let first_image_bv = bv_idx;
     let mut images_json = String::new();
@@ -394,13 +409,29 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
         ""
     };
 
+    let (mut scene_nodes, mut nodes_json, mut rig_tail) = ("[0]".to_string(), r#"[{"mesh":0,"name":"forma_mesh"}]"#.to_string(), String::new());
+    if let Some(r) = &rig_json {
+        for (k, attrs) in r.attrs.iter().enumerate() {
+            let uv_acc = 4 * k + 2;
+            prims_json = prims_json.replace(&format!(r#""TEXCOORD_0":{uv_acc}}}"#), &format!(r#""TEXCOORD_0":{uv_acc}{attrs}}}"#));
+        }
+        bviews_json.push_str(&r.bviews);
+        accs_json.push_str(&r.accs);
+        scene_nodes = r.scene_nodes.clone();
+        nodes_json = r.nodes.clone();
+        rig_tail = format!("{}{}", r.skins, r.anims);
+    }
+
     let yup_flag = if yup { "true" } else { "false" };
     let mut json_bytes = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}}{},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"forma_mesh"}}],"meshes":[{{"name":"forma_mesh","primitives":[{}]}}]{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}}{},"scene":0,"scenes":[{{"nodes":{}}}],"nodes":{},"meshes":[{{"name":"forma_mesh","primitives":[{}]}}]{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
         yup_flag,
         ext_json,
+        scene_nodes,
+        nodes_json,
         prims_json,
         mats_json,
+        rig_tail,
         bin.len(),
         bviews_json,
         accs_json,
@@ -467,7 +498,7 @@ pub fn write_scene_glb_bytes_with_unit(
         } else {
             let mesh = arc_mesh.as_ref();
             let has_mats = !mesh.materials.is_empty();
-            let packed = pack_glb_primitives(mesh, yup, k);
+            let packed = pack_glb_primitives(mesh, yup, k, false);
             if packed.is_empty() {
                 continue;
             }
