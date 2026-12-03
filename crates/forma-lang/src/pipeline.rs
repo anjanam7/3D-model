@@ -415,7 +415,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
 
 fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
     Some(match op_name {
-        "add" | "union" | "cut" | "sub" | "diff" | "intersect" => &["other", "at"],
+        "add" | "union" | "cut" | "sub" | "diff" | "intersect" => &["other", "at", "cap", "cap_at"],
         "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments"],
         "shell" => &["t", "thickness", "wall", "open_top"],
         "extrude" => &["faces", "dist", "d"],
@@ -425,7 +425,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "align" => &["axis", "mode", "val", "to"],
         "on" | "place_on" => &["base", "gap"],
         "mat" | "material" => &["name", "color", "metallic", "m", "roughness", "r", "faces", "tag"],
-        "mirror" => &["axis", "union"],
+        "mirror" => &["axis", "union", "keep"],
         "pattern_linear" | "array" => &["count", "n", "step", "union"],
         "pattern_radial" | "radial" => &["count", "n", "r", "radius", "axis", "union"],
         "decimate" | "lod" => &["ratio", "faces", "target_faces"],
@@ -1142,6 +1142,21 @@ impl<'a> Parser<'a> {
                     _ => BoolOp::Difference,
                 };
                 let other_mesh = pos.first().or_else(|| kw.get("other")).ok_or(format!("{ctx}: missing operand"))?.as_mesh(&ctx)?;
+                use forma_core::texbool::CapStyle;
+                let cap = match (kw.get("cap"), kw.get("cap_at")) {
+                    (Some(_), Some(_)) => return Err(format!("{ctx}: give cap= or cap_at=, not both")),
+                    (None, Some(p)) => CapStyle::At(p.as_vec3(&ctx)?),
+                    (Some(Val::Str(s)), None) => match s.as_str() {
+                        "nearest" => CapStyle::Nearest,
+                        "auto" => CapStyle::Auto,
+                        _ => return Err(format!("{ctx}: cap must be (r,g,b), \"nearest\" or \"auto\"")),
+                    },
+                    (Some(c), None) => {
+                        let c = c.as_vec3(&ctx)?;
+                        CapStyle::Color([c.x as f32, c.y as f32, c.z as f32])
+                    }
+                    (None, None) => CapStyle::Auto,
+                };
                 let placements = if let Some(at) = kw.get("at") {
                     let pts = at.as_vec3_list(&ctx)?;
                     if pts.len() > MAX_BATCH_POINTS {
@@ -1162,14 +1177,14 @@ impl<'a> Parser<'a> {
                             inst
                         })
                         .collect();
-                    mesh = forma_core::boolean::boolean_batch(&mesh, &tools, kind, None, op_id)
+                    mesh = forma_core::texbool::textured_boolean(&mesh, &tools, kind, None, op_id, &cap)
                         .map_err(|e| format!("{ctx}: {e}"))?;
                 } else if let Some(&p) = placements.first() {
                     let mut inst = other_mesh;
                     if p.len_sq() > 1e-12 {
                         inst.translate(p);
                     }
-                    mesh = forma_core::boolean::boolean_op(&mesh, &inst, kind, None, op_id)
+                    mesh = forma_core::texbool::textured_boolean(&mesh, &[inst], kind, None, op_id, &cap)
                         .map_err(|e| format!("{ctx}: {e}"))?;
                 }
                 Ok(mesh)
@@ -1342,6 +1357,14 @@ impl<'a> Parser<'a> {
             }
             "mirror" => {
                 let ax = pos.first().or_else(|| kw.get("axis")).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?.chars().next().unwrap_or('x');
+                if let Some(k) = kw.get("keep") {
+                    let neg = match k.as_str(&ctx)? {
+                        "neg" | "-" | "negative" => true,
+                        "pos" | "+" | "positive" => false,
+                        other => return Err(format!("{ctx}: keep must be \"neg\" or \"pos\", got {other:?}")),
+                    };
+                    return forma_core::texbool::mirror_keep(&mesh, ax, neg, op_id).map_err(|e| format!("{ctx}: {e}"));
+                }
                 let u = kw.get("union").or_else(|| pos.get(1)).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true);
                 forma_core::ops::mirror_mesh(&mesh, ax, u, op_id).map_err(|e| format!("{ctx}: {e}"))
             }

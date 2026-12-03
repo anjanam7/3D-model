@@ -25,6 +25,7 @@ pub mod render;
 pub mod scene;
 pub mod selector;
 pub mod spatial;
+pub mod texbool;
 pub mod texture;
 pub mod skin;
 pub mod units;
