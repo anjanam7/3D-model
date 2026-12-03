@@ -1,12 +1,11 @@
 //! forma: Unix-composable headless 3D modeling CLI for LLM agents.
 //!
 //! Usage:
-//!   forma eval [--dialect pipe|compact] [--strict] [--json] [--out FILE] [SCRIPT_FILE | -]
+//!   forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict] [--json] [--out FILE] [SCRIPT_FILE | -]
 //!   forma spec [--dialect pipe|compact]
 //!   forma version
 
-use forma_core::units::LengthUnit;
-use forma_core::Scene;
+use forma_core::{Scene, Unit};
 use forma_lang::{eval_script, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF};
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -17,9 +16,9 @@ fn print_help() {
         "forma 0.4.1 — ultra-fast, headless, watertight, LLM-native 3D modeling engine\n\
          \n\
          USAGE:\n\
-           forma eval [--dialect pipe|compact] [--strict|--no-strict] [--json] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--draw blueprint.svg] [--unit mm|cm|m|in|ft] [file|-]\n\
+           forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--json] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--draw blueprint.svg] [file|-]\n\
            forma render [--size 512] --out preview.png [file|-]\n\
-           forma draw [--unit mm|cm|m|in|ft] [--no-features] --out blueprint.svg [file|-]\n\
+           forma draw [--unit m|cm|mm|um|in|ft] [--no-features] --out blueprint.svg [file|-]\n\
            forma spec [--dialect pipe|compact] [--gbnf]\n\
            forma --help\n\
          \n\
@@ -131,6 +130,7 @@ fn main() {
     let is_render_cmd = args[0] == "render";
     let is_draw_cmd = args[0] == "draw";
     let mut dialect = Dialect::Pipe;
+    let mut unit: Option<Unit> = None;
     let mut strict = true;
     let mut as_json = false;
     let mut export_scene = false;
@@ -138,7 +138,6 @@ fn main() {
     let mut render_path: Option<PathBuf> = None;
     let mut draw_path: Option<PathBuf> = None;
     let mut render_size: usize = 512;
-    let mut unit: Option<LengthUnit> = None;
     let mut draw_features = true;
     let mut in_file: Option<String> = None;
 
@@ -154,6 +153,17 @@ fn main() {
                     eprintln!("ERR: {e}");
                     process::exit(2);
                 });
+                i += 2;
+            }
+            "--unit" | "-u" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --unit requires value (m|cm|mm|um|in|ft)");
+                    process::exit(2);
+                }
+                unit = Some(Unit::parse(&args[i + 1]).unwrap_or_else(|e| {
+                    eprintln!("ERR: {e}");
+                    process::exit(2);
+                }));
                 i += 2;
             }
             "--out" | "-o" => {
@@ -184,17 +194,6 @@ fn main() {
                     process::exit(2);
                 }
                 draw_path = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--unit" | "--units" => {
-                if i + 1 >= args.len() {
-                    eprintln!("ERR: --unit requires value (mm|cm|m|in|ft)");
-                    process::exit(2);
-                }
-                unit = Some(LengthUnit::parse(&args[i + 1]).unwrap_or_else(|e| {
-                    eprintln!("ERR: {e}");
-                    process::exit(2);
-                }));
                 i += 2;
             }
             "--no-features" => {
@@ -252,12 +251,12 @@ fn main() {
 
     let mut scene = Scene::new();
     scene.strict_manifold = strict;
+    if let Some(u) = unit {
+        scene.unit = u;
+    }
 
     match eval_script(&mut scene, dialect, &src) {
         Ok(obs) => {
-            if let Some(u) = unit {
-                scene.unit = u;
-            }
             scene.blueprint_features = draw_features;
             if let Some(ref out) = out_path {
                 if export_scene {

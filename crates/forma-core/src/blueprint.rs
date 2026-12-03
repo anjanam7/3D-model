@@ -6,7 +6,7 @@
 
 use crate::features::{Feature, FeatureKind};
 use crate::math::{Aabb, Vec3};
-use crate::units::LengthUnit;
+use crate::units::Unit;
 
 const AXIS_NAMES: [&str; 3] = ["X", "Y", "Z"];
 const VIEW_NAMES: [&str; 3] = ["RIGHT (Y-Z)", "FRONT (X-Z)", "TOP (X-Y)"];
@@ -17,6 +17,46 @@ const MAX_ORDINATES: usize = 10;
 /// Schedule rows drawn before the remainder is summarised.
 pub(crate) const MAX_SCHEDULE_ROWS: usize = 40;
 const ROW_H: f64 = 17.0;
+
+/// Decimal places that are meaningful for a length in `unit` (0.01 mm, 0.001 cm, ...).
+fn length_decimals(unit: Unit) -> usize {
+    match unit {
+        Unit::Micrometer => 1,
+        Unit::Millimeter => 2,
+        Unit::Centimeter | Unit::Inch => 3,
+        Unit::Meter | Unit::Foot => 4,
+    }
+}
+
+fn volume_decimals(unit: Unit) -> usize {
+    match unit {
+        Unit::Micrometer => 0,
+        Unit::Millimeter => 1,
+        Unit::Centimeter | Unit::Inch => 2,
+        Unit::Meter | Unit::Foot => 4,
+    }
+}
+
+fn trim_decimals(v: f64, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    if s == "-0" { "0".into() } else { s }
+}
+
+/// Length without the unit suffix, trailing zeros trimmed (`85`, `56.5`, `2.75`).
+pub(crate) fn fmt_len(unit: Unit, v: f64) -> String {
+    trim_decimals(v, length_decimals(unit))
+}
+
+/// Length with the unit suffix (`85 mm`).
+pub(crate) fn fmt_len_unit(unit: Unit, v: f64) -> String {
+    format!("{} {unit}", fmt_len(unit, v))
+}
+
+/// Volume with the cubed unit suffix (`21350.5 mm^3`).
+pub(crate) fn fmt_volume_unit(unit: Unit, v: f64) -> String {
+    format!("{} {unit}^3", trim_decimals(v, volume_decimals(unit)))
+}
 
 /// Stable labels (`H1`.., `C1`..) in feature order.
 pub(crate) fn feature_ids(features: &[Feature]) -> Vec<String> {
@@ -55,7 +95,7 @@ pub(crate) struct ViewSpec<'a> {
     /// Model axis the view looks along (0 = X/RIGHT, 1 = Y/FRONT, 2 = Z/TOP).
     pub axis: usize,
     pub bb: &'a Aabb,
-    pub unit: LengthUnit,
+    pub unit: Unit,
     /// Pixels per model unit.
     pub scale: f64,
 }
@@ -136,7 +176,7 @@ pub(crate) fn view_annotations(
             r#"<line x1="{sx:.1}" y1="{:.1}" x2="{sx:.1}" y2="{base_y:.1}" stroke-opacity="0.5"/><line x1="{sx:.1}" y1="{base_y:.1}" x2="{sx:.1}" y2="{far_y:.1}" stroke-opacity="0.25" stroke-dasharray="3,3"/><text x="{sx:.1}" y="{:.1}" text-anchor="middle" stroke="none">{}</text>"#,
             base_y - 4.0,
             base_y - 6.0 - 11.0 * row as f64,
-            unit.fmt_len(d)
+            fmt_len(unit, d)
         ));
     }
     out.push('\n');
@@ -162,7 +202,7 @@ pub(crate) fn view_annotations(
                 r#"<text x="{:.1}" y="{:.1}" text-anchor="end" stroke="none">{}</text>"#,
                 base_x - 4.0,
                 sy + 3.5,
-                unit.fmt_len(d)
+                fmt_len(unit, d)
             ));
         }
     }
@@ -185,7 +225,7 @@ fn distinct(items: impl Iterator<Item = (f64, f64, f64)>, pick: fn(f64, f64) -> 
 }
 
 /// Feature schedule table drawn below the main sheet starting at `y0`.
-pub(crate) fn schedule_svg(features: &[Feature], ids: &[String], bb: &Aabb, unit: LengthUnit, y0: f64) -> String {
+pub(crate) fn schedule_svg(features: &[Feature], ids: &[String], bb: &Aabb, unit: Unit, y0: f64) -> String {
     let bmin = bb.min.to_array();
     let rows = features.len().min(MAX_SCHEDULE_ROWS);
     let panel_h = schedule_height(features.len()) - 20.0;
@@ -213,13 +253,13 @@ pub(crate) fn schedule_svg(features: &[Feature], ids: &[String], bb: &Aabb, unit
         let y = hy + 5.0 + ROW_H * (i as f64 + 1.0) - 3.0;
         let (ua, va) = f.plane_axes();
         let (kind, size) = match f.kind {
-            FeatureKind::Hole => ("HOLE", format!("&#216;{} {unit}", unit.fmt_len(f.size[0]))),
+            FeatureKind::Hole => ("HOLE", format!("&#216;{} {unit}", fmt_len(unit, f.size[0]))),
             FeatureKind::Cutout => (
                 "CUTOUT",
                 format!(
                     "{} x {} {unit} ({} x {}){}",
-                    unit.fmt_len(f.size[0]),
-                    unit.fmt_len(f.size[1]),
+                    fmt_len(unit, f.size[0]),
+                    fmt_len(unit, f.size[1]),
                     AXIS_NAMES[ua],
                     AXIS_NAMES[va],
                     if f.rectangular { "" } else { " bbox" }
@@ -229,11 +269,11 @@ pub(crate) fn schedule_svg(features: &[Feature], ids: &[String], bb: &Aabb, unit
         let pos = format!(
             "{}={}  {}={}",
             AXIS_NAMES[ua],
-            unit.fmt_len(f.center[ua] - bmin[ua]),
+            fmt_len(unit, f.center[ua] - bmin[ua]),
             AXIS_NAMES[va],
-            unit.fmt_len(f.center[va] - bmin[va])
+            fmt_len(unit, f.center[va] - bmin[va])
         );
-        let depth = format!("{} {}", if f.through { "thru" } else { "blind" }, unit.fmt_len_unit(f.depth));
+        let depth = format!("{} {}", if f.through { "thru" } else { "blind" }, fmt_len_unit(unit, f.depth));
         s.push_str(&format!(
             r##"<text x="40" y="{y:.1}" font-weight="700" fill="#dc2626">{}</text><text x="100" y="{y:.1}">{kind}</text><text x="200" y="{y:.1}">{size}</text><text x="420" y="{y:.1}">{pos}</text><text x="680" y="{y:.1}">{depth}</text><text x="860" y="{y:.1}">{} along {}</text>
 "##,
@@ -251,4 +291,21 @@ pub(crate) fn schedule_svg(features: &[Feature], ids: &[String], bb: &Aabb, unit
     }
     s.push_str("</g></g>\n");
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_are_trimmed_and_unit_scaled() {
+        assert_eq!(fmt_len(Unit::Millimeter, 85.0), "85");
+        assert_eq!(fmt_len(Unit::Millimeter, 56.5), "56.5");
+        assert_eq!(fmt_len(Unit::Millimeter, 2.7500000001), "2.75");
+        assert_eq!(fmt_len(Unit::Millimeter, -0.000001), "0");
+        assert_eq!(fmt_len(Unit::Meter, 0.12345678), "0.1235");
+        assert_eq!(fmt_len_unit(Unit::Millimeter, 1.6), "1.6 mm");
+        assert_eq!(fmt_len_unit(Unit::Inch, 3.0), "3 in");
+        assert_eq!(fmt_volume_unit(Unit::Millimeter, 7578.231), "7578.2 mm^3");
+    }
 }

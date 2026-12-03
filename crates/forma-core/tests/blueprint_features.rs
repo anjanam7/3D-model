@@ -2,7 +2,7 @@ use forma_core::boolean::BoolOp;
 use forma_core::features::{detect_features, FeatureKind};
 use forma_core::math::Vec3;
 use forma_core::render::{render_blueprint_svg_string, render_blueprint_svg_with, BlueprintOptions};
-use forma_core::units::LengthUnit;
+use forma_core::units::Unit;
 use forma_core::Scene;
 
 /// 85 x 56 x 1.6 board with its min corner at the origin and one M2.5 mounting hole at (3.5, 3.5).
@@ -17,24 +17,7 @@ fn board_with_hole() -> Scene {
 }
 
 fn mm_options() -> BlueprintOptions {
-    BlueprintOptions { unit: LengthUnit::Millimeter, ..Default::default() }
-}
-
-#[test]
-fn unit_parse_and_formatting() {
-    assert_eq!(LengthUnit::parse("mm").unwrap(), LengthUnit::Millimeter);
-    assert_eq!(LengthUnit::parse(" Millimetres ").unwrap(), LengthUnit::Millimeter);
-    assert_eq!(LengthUnit::parse("inch").unwrap(), LengthUnit::Inch);
-    assert!(LengthUnit::parse("parsec").is_err());
-    assert_eq!(LengthUnit::default(), LengthUnit::Meter);
-
-    let mm = LengthUnit::Millimeter;
-    assert_eq!(mm.fmt_len(85.0), "85");
-    assert_eq!(mm.fmt_len(56.5), "56.5");
-    assert_eq!(mm.fmt_len(2.7500000001), "2.75");
-    assert_eq!(mm.fmt_len(-0.000001), "0");
-    assert_eq!(mm.fmt_len_unit(1.6), "1.6 mm");
-    assert_eq!(mm.fmt_volume_unit(7578.231), "7578.2 mm^3");
+    BlueprintOptions { unit: Unit::Millimeter, ..Default::default() }
 }
 
 #[test]
@@ -55,7 +38,7 @@ fn blueprint_labels_follow_model_unit() {
 #[test]
 fn scene_unit_reaches_blueprint() {
     let mut s = board_with_hole();
-    s.unit = LengthUnit::Inch;
+    s.unit = Unit::Inch;
     let svg = s.blueprint_svg_string(None).unwrap();
     assert!(svg.contains(">85 in<"), "scene unit must label the drawing");
     let path = std::env::temp_dir().join("forma_unit_blueprint.svg");

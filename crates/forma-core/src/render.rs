@@ -9,7 +9,7 @@ use crate::blueprint;
 use crate::features::detect_features;
 use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
-use crate::units::LengthUnit;
+use crate::units::Unit;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -638,19 +638,20 @@ fn adler32(data: &[u8]) -> u32 {
 #[derive(Debug, Clone, Copy)]
 pub struct BlueprintOptions {
     /// Unit the model coordinates are expressed in; used for every dimension label.
-    pub unit: LengthUnit,
+    pub unit: Unit,
     /// Annotate detected holes and cutouts (position ordinates + feature schedule).
     pub features: bool,
 }
 
 impl Default for BlueprintOptions {
     fn default() -> Self {
-        Self { unit: LengthUnit::default(), features: true }
+        Self { unit: Unit::default(), features: true }
     }
 }
 
 /// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String
-/// (metres, hole/cutout annotations on). Use [`render_blueprint_svg_with`] to pick the unit.
+/// (metres, hole/cutout annotations on). Use [`render_blueprint_svg_with`] to pick the unit
+/// (a [`crate::Scene`] passes its own model unit).
 pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<String, String> {
     render_blueprint_svg_with(mesh, title, &BlueprintOptions::default())
 }
@@ -764,7 +765,7 @@ pub fn render_blueprint_svg_with(mesh: &PolyMesh, title: &str, opts: &BlueprintO
                     dy + 5.0,
                     0.5 * (min_x + max_x),
                     dy + 16.0,
-                    unit.fmt_len_unit(*dim_h)
+                    blueprint::fmt_len_unit(unit, *dim_h)
                 ));
                 let dx = max_x + 24.0;
                 svg.push_str(&format!(
@@ -778,7 +779,7 @@ pub fn render_blueprint_svg_with(mesh: &PolyMesh, title: &str, opts: &BlueprintO
                     dx + 5.0,
                     dx + 8.0,
                     0.5 * (min_y + max_y) + 4.0,
-                    unit.fmt_len_unit(*dim_v)
+                    blueprint::fmt_len_unit(unit, *dim_v)
                 ));
             }
         }
@@ -809,10 +810,10 @@ pub fn render_blueprint_svg_with(mesh: &PolyMesh, title: &str, opts: &BlueprintO
 <text x="912" y="861" font-size="11" font-weight="700" fill="#059669">{wt_str}</text>
 </g>
 "##,
-        unit.fmt_len(sz.x),
-        unit.fmt_len(sz.y),
-        unit.fmt_len(sz.z),
-        unit.fmt_volume_unit(inv.volume),
+        blueprint::fmt_len(unit, sz.x),
+        blueprint::fmt_len(unit, sz.y),
+        blueprint::fmt_len(unit, sz.z),
+        blueprint::fmt_volume_unit(unit, inv.volume),
         inv.genus,
         inv.verts,
         inv.faces

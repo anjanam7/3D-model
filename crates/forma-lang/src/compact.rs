@@ -3,7 +3,6 @@
 use forma_core::boolean::BoolOp;
 use forma_core::math::Vec3;
 use forma_core::selector::{EdgeSelector, FaceSelector};
-use forma_core::units::LengthUnit;
 use forma_core::{PolyMesh, Scene};
 
 fn parse_f(s: &str, line: usize) -> Result<f64, String> {
@@ -458,9 +457,9 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
             }
             "units" => {
                 if tokens.len() < 2 {
-                    return Err(format!("line {line}: units requires NAME (mm|cm|m|in|ft)"));
+                    return Err(format!("line {line}: units requires NAME (m, cm, mm, um, in, ft)"));
                 }
-                scene.unit = LengthUnit::parse(tokens[1]).map_err(|e| format!("line {line}: {e}"))?;
+                scene.unit = forma_core::Unit::parse(tokens[1]).map_err(|e| format!("line {line}: {e}"))?;
             }
             // Allow omitting 'new' shorthand: `box ID sx sy sz`
             other if is_prim_kw(other) => {

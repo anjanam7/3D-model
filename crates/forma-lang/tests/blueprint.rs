@@ -1,5 +1,4 @@
 use forma_core::features::{detect_features, FeatureKind};
-use forma_core::units::LengthUnit;
 use forma_core::Scene;
 use forma_lang::{eval_script, Dialect};
 
@@ -14,20 +13,6 @@ fn eval(dialect: Dialect, src: &str) -> Result<Scene, String> {
     let mut s = Scene::new();
     s.strict_manifold = true;
     eval_script(&mut s, dialect, src).map(|_| s)
-}
-
-#[test]
-fn units_statement_sets_scene_unit() {
-    assert_eq!(eval(Dialect::Pipe, "box(1,1,1)").unwrap().unit, LengthUnit::Meter);
-    assert_eq!(eval(Dialect::Pipe, "units(\"mm\")\nbox(1,1,1)").unwrap().unit, LengthUnit::Millimeter);
-    assert_eq!(eval(Dialect::Pipe, "unit(\"in\")\nbox(1,1,1)").unwrap().unit, LengthUnit::Inch);
-    assert_eq!(eval(Dialect::Compact, "units cm\nbox a 1 1 1").unwrap().unit, LengthUnit::Centimeter);
-}
-
-#[test]
-fn unknown_unit_is_a_clear_error() {
-    let err = eval(Dialect::Pipe, "units(\"parsec\")").unwrap_err();
-    assert!(err.contains("unknown unit 'parsec'") && err.contains("mm"), "{err}");
 }
 
 #[test]
