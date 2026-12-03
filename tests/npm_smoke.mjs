@@ -93,7 +93,7 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "tx", arguments: { action: "checkpoint", tag: "base" } } },
     { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "export", arguments: { path: mcpGlb } } },
     { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "export", arguments: { path: mcpSceneGlb, scene: true } } },
-    { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "export", arguments: { path: mcpPng, size: 256 } } },
+    { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "export", arguments: { path: mcpPng, size: 16 } } },
   ];
   const mcpResponses = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(ROOT, "bin", "forma-mcp.mjs")], {
@@ -118,6 +118,10 @@ section(flange, 0.0)
   assert.ok(mcpResponses[2].result.content[0].text.includes("WT=ok"));
   assert.equal(mcpResponses[3].result.isError, false);
   assert.ok(mcpResponses[3].result.content[0].text.includes("solidify"));
+  const preview = readFileSync(mcpPng);
+  assert.equal(preview.readUInt32BE(16), 128);
+  assert.equal(preview.readUInt32BE(20), 128);
+  assert.match(mcpResponses[7].result.content[0].text, /rendered 128x128/);
   assert.ok(statSync(mcpGlb).size > 200 && statSync(mcpSceneGlb).size > 200 && statSync(mcpPng).size > 1000);
   console.log("PASS 4/4: MCP stdio server bin/forma-mcp.mjs (4 tools + inspect(topic) + scene/glb/png export)");
 } finally {

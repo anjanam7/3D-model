@@ -110,7 +110,11 @@ async function handleToolCall(engine, session, name, args) {
       await writeFile(p, bytes);
       const ms = performance.now() - t0;
       if (ext === "png") {
-        return [false, `OK rendered ${size}x${size} quad preview '${p}' [${ms.toFixed(2)}ms]`];
+        // The renderer bounds the requested size. Read the dimensions it wrote.
+        const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const width = header.getUint32(16);
+        const height = header.getUint32(20);
+        return [false, `OK rendered ${width}x${height} quad preview '${p}' [${ms.toFixed(2)}ms]`];
       }
       if (ext === "svg") {
         return [false, `OK drew engineering blueprint '${p}' [${ms.toFixed(2)}ms]`];
