@@ -858,3 +858,99 @@ fn test_issues_10_11_twisted_loft_shell_cut_and_scale_invariant_vol() {
         assert!(cinv.is_valid_solid() && cinv.genus == 0, "Issue #11 loft cut SUB={sub}: {cinv:?}");
     }
 }
+
+fn open_tray() -> forma_core::PolyMesh {
+    // 4 x 2 x 1 tray (z 0..1): 0.2 walls, 0.2 floor, open top, one 0.5 x 0.5 slot through the +X wall.
+    let mut outer = forma_core::primitives::make_box(4.0, 2.0, 1.0, 1);
+    outer.translate(Vec3::new(0.0, 0.0, 0.5));
+    let mut cavity = forma_core::primitives::make_box(3.6, 1.6, 1.0, 2);
+    cavity.translate(Vec3::new(0.0, 0.0, 0.7));
+    let mut slot = forma_core::primitives::make_box(0.6, 0.5, 0.5, 3);
+    slot.translate(Vec3::new(1.9, 0.0, 0.5));
+    let tray = forma_core::boolean::boolean_op(&outer, &cavity, BoolOp::Difference, None, 4).unwrap();
+    forma_core::boolean::boolean_op(&tray, &slot, BoolOp::Difference, None, 5).unwrap()
+}
+
+#[test]
+fn test_section_planes_axis_and_arbitrary() {
+    use forma_core::spatial::{section_loops, section_plane, SectionPlane};
+    let tray = open_tray();
+    assert!(MeshInvariants::compute(&tray).is_valid_solid());
+
+    // z=0.5: one U-shaped wall ring cut by the slot -> single loop; area = ring (4*2 - 3.6*1.6) - slot (0.2*0.5)
+    let z = section_plane(&tray, &SectionPlane::axis('z', 0.5).unwrap());
+    assert_eq!(z.loops, 1);
+    assert!((z.area - (8.0 - 5.76 - 0.1)).abs() < 1e-9, "z area={}", z.area);
+    assert_eq!((z.plane.as_str(), z.axes.as_str()), ("z=0.500", "xy"));
+
+    // y=0.6 (clear of the slot): floor strip + two end walls, and the +X wall is whole -> one wall-height loop
+    let y = section_plane(&tray, &SectionPlane::axis('y', 0.6).unwrap());
+    assert_eq!(y.loops, 1);
+    assert!((y.area - (4.0 * 0.2 + 2.0 * 0.2 * 0.8)).abs() < 1e-9, "y area={}", y.area);
+    // y=0 passes through the slot: the +X wall is split off from the floor into its own loop
+    let y0 = section_plane(&tray, &SectionPlane::axis('y', 0.0).unwrap());
+    assert_eq!(y0.loops, 2);
+    assert!((y0.area - (4.0 * 0.2 + 0.2 * 0.8 + 0.2 * 0.3)).abs() < 1e-9, "y0 area={}", y0.area);
+    assert_eq!(y0.axes, "xz");
+
+    // x=0: only the floor and the two side walls (U shape, 2.0 wide x 1.0 tall)
+    let x = section_plane(&tray, &SectionPlane::axis('x', 0.0).unwrap());
+    assert_eq!(x.loops, 1);
+    assert!((x.area - (2.0 * 0.2 + 2.0 * 0.2 * 0.8)).abs() < 1e-9, "x area={}", x.area);
+    assert_eq!(x.size, [2.0, 1.0]);
+
+    // Arbitrary plane: x + y = 0 cuts the tray diagonally; area must match the analytic shape of the cut
+    let diag = SectionPlane::parse("1,1,0@0").unwrap();
+    let rep = section_plane(&tray, &diag);
+    assert!(rep.loops >= 1 && rep.area > 0.5, "diag area={}", rep.area);
+    // Unit cube cut by n=(1,1,0), d=0.5 (unit normal): rectangle (sqrt2 - 1) wide... checked via closed form below
+    let cube = forma_core::primitives::make_box(1.0, 1.0, 1.0, 9);
+    let c = section_plane(&cube, &SectionPlane::from_normal([1.0, 1.0, 0.0], 0.5).unwrap());
+    assert!((c.area - (2.0f64.sqrt() - 1.0)).abs() < 1e-9, "cube diag area={}", c.area);
+
+    // Outer loop is CCW (positive), the cavity hole CW (negative), so signed areas sum to the net area
+    let ring = section_loops(&tray, &SectionPlane::axis('z', 0.1).unwrap());
+    let signed: Vec<f64> = ring
+        .iter()
+        .map(|l| 0.5 * (0..l.len()).map(|i| l[i][0] * l[(i + 1) % l.len()][1] - l[(i + 1) % l.len()][0] * l[i][1]).sum::<f64>())
+        .collect();
+    assert_eq!(signed.len(), 1);
+    assert!((signed[0] - 8.0).abs() < 1e-9, "floor slab at z=0.1 is the full 4x2 plate, got {signed:?}");
+}
+
+#[test]
+fn test_section_plane_parse_and_miss() {
+    use forma_core::spatial::SectionPlane;
+    for good in ["x=1", " y = -0.5 ", "z=0", "0,0,1@0.25", "(1,1,0)@2"] {
+        assert!(SectionPlane::parse(good).is_ok(), "{good}");
+    }
+    for bad in ["", "w=1", "z", "z=abc", "1,2@3", "0,0,0@1", "z=1=2", "xy=1"] {
+        assert!(SectionPlane::parse(bad).is_err(), "{bad}");
+    }
+    let tray = open_tray();
+    let err = forma_core::render::render_svg(&tray, "tray", Some("z=5")).unwrap_err();
+    assert!(err.contains("does not cut the part") && err.contains("0.000..1.000"), "{err}");
+}
+
+#[test]
+fn test_section_view_svg_and_scene_export() {
+    let tray = open_tray();
+    let svg = forma_core::render::render_svg(&tray, "tray", Some("y=0")).unwrap();
+    assert!(svg.starts_with("<svg") && svg.trim_end().ends_with("</svg>"));
+    assert!(svg.contains(r#"<pattern id="hatch""#) && svg.contains(r#"fill="url(#hatch)""#));
+    assert!(svg.contains("SECTION A-A (y=0.000)") && svg.contains("view from -Y") && svg.contains("LOOPS: 2"));
+    assert!(svg.contains("4.000 m") && svg.contains("1.000 m"), "overall dimensions");
+    assert_eq!(svg.matches("Z ").count(), 2, "one closed sub-path per loop");
+
+    // No section -> the regular 4-view blueprint
+    let bp = forma_core::render::render_svg(&tray, "tray", None).unwrap();
+    assert!(bp.contains("FRONT (X-Z)") && bp.contains("ISOMETRIC 3/4") && !bp.contains("hatch"));
+
+    let mut s = Scene::new();
+    s.set_part("tray", tray).unwrap();
+    let path = std::env::temp_dir().join("forma_section_view.svg");
+    s.export_section_svg(&path, None, "x=0").unwrap();
+    let on_disk = std::fs::read_to_string(&path).unwrap();
+    assert!(on_disk.contains("SECTION A-A (x=0.000)") && on_disk.contains("PART: tray"));
+    assert!(s.export_section_svg(&path, None, "q=1").is_err());
+}

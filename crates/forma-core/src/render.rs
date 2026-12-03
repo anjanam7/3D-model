@@ -7,6 +7,7 @@
 
 use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
+use crate::spatial::{section_loops, SectionPlane, SectionReport};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -631,6 +632,30 @@ fn adler32(data: &[u8]) -> u32 {
     (s2 << 16) | s1
 }
 
+/// Horizontal + vertical extension/dimension lines (with arrowheads) around a drawn extent, in SVG pixels.
+fn push_dimensions(svg: &mut String, (min_x, max_x): (f64, f64), (min_y, max_y): (f64, f64), (dim_h, dim_v): (f64, f64)) {
+    let dy = max_y + 24.0;
+    svg.push_str(&format!(
+        r##"<g stroke="#2563eb" stroke-width="1.1" fill="#2563eb" font-family="ui-monospace, Menlo, monospace" font-size="12">
+<line x1="{min_x:.1}" y1="{max_y:.1}" x2="{min_x:.1}" y2="{:.1}" stroke-opacity="0.45"/>
+<line x1="{max_x:.1}" y1="{max_y:.1}" x2="{max_x:.1}" y2="{:.1}" stroke-opacity="0.45"/>
+<line x1="{min_x:.1}" y1="{dy:.1}" x2="{max_x:.1}" y2="{dy:.1}" marker-start="url(#arr)" marker-end="url(#arr)"/>
+<text x="{:.1}" y="{:.1}" text-anchor="middle" stroke="none">{dim_h:.3} m</text>
+"##,
+        dy + 5.0, dy + 5.0, 0.5 * (min_x + max_x), dy + 16.0
+    ));
+    let dx = max_x + 24.0;
+    svg.push_str(&format!(
+        r##"<line x1="{max_x:.1}" y1="{min_y:.1}" x2="{:.1}" y2="{min_y:.1}" stroke-opacity="0.45"/>
+<line x1="{max_x:.1}" y1="{max_y:.1}" x2="{:.1}" y2="{max_y:.1}" stroke-opacity="0.45"/>
+<line x1="{dx:.1}" y1="{min_y:.1}" x2="{dx:.1}" y2="{max_y:.1}" marker-start="url(#arr)" marker-end="url(#arr)"/>
+<text x="{:.1}" y="{:.1}" stroke="none">{dim_v:.3} m</text>
+</g>
+"##,
+        dx + 5.0, dx + 5.0, dx + 8.0, 0.5 * (min_y + max_y) + 4.0
+    ));
+}
+
 /// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String.
 pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<String, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
@@ -723,26 +748,7 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
         // Automatic engineering dimension callouts on orthographic views
         if let Some((dim_h, dim_v)) = dims {
             if min_x.is_finite() {
-                let dy = max_y + 24.0;
-                svg.push_str(&format!(
-                    r##"<g stroke="#2563eb" stroke-width="1.1" fill="#2563eb" font-family="ui-monospace, Menlo, monospace" font-size="12">
-<line x1="{min_x:.1}" y1="{max_y:.1}" x2="{min_x:.1}" y2="{:.1}" stroke-opacity="0.45"/>
-<line x1="{max_x:.1}" y1="{max_y:.1}" x2="{max_x:.1}" y2="{:.1}" stroke-opacity="0.45"/>
-<line x1="{min_x:.1}" y1="{dy:.1}" x2="{max_x:.1}" y2="{dy:.1}" marker-start="url(#arr)" marker-end="url(#arr)"/>
-<text x="{:.1}" y="{:.1}" text-anchor="middle" stroke="none">{dim_h:.3} m</text>
-"##,
-                    dy + 5.0, dy + 5.0, 0.5 * (min_x + max_x), dy + 16.0
-                ));
-                let dx = max_x + 24.0;
-                svg.push_str(&format!(
-                    r##"<line x1="{max_x:.1}" y1="{min_y:.1}" x2="{:.1}" y2="{min_y:.1}" stroke-opacity="0.45"/>
-<line x1="{max_x:.1}" y1="{max_y:.1}" x2="{:.1}" y2="{max_y:.1}" stroke-opacity="0.45"/>
-<line x1="{dx:.1}" y1="{min_y:.1}" x2="{dx:.1}" y2="{max_y:.1}" marker-start="url(#arr)" marker-end="url(#arr)"/>
-<text x="{:.1}" y="{:.1}" stroke="none">{dim_v:.3} m</text>
-</g>
-"##,
-                    dx + 5.0, dx + 5.0, dx + 8.0, 0.5 * (min_y + max_y) + 4.0
-                ));
+                push_dimensions(&mut svg, (min_x, max_x), (min_y, max_y), (*dim_h, *dim_v));
             }
         }
     }
@@ -776,6 +782,124 @@ pub fn write_blueprint_svg(mesh: &PolyMesh, title: &str, path: &Path) -> Result<
     let mut bw = BufWriter::new(f);
     bw.write_all(svg.as_bytes()).map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())
+}
+
+/// Round `span / 8` to a 1-2-5 grid step.
+fn nice_step(span: f64) -> f64 {
+    let raw = (span / 8.0).max(1e-12);
+    let p = 10f64.powf(raw.log10().floor());
+    p * match raw / p {
+        m if m < 1.5 => 1.0,
+        m if m < 3.5 => 2.0,
+        m if m < 7.5 => 5.0,
+        _ => 10.0,
+    }
+}
+
+/// Render a 1200x900 vector SVG section view: the cut of `mesh` by `plane` with hatched cut faces,
+/// a labeled 1-2-5 coordinate grid, overall dimensions, and a title block with area / perimeter / loops.
+pub fn render_section_svg_string(mesh: &PolyMesh, title: &str, plane: &SectionPlane) -> Result<String, String> {
+    let loops = section_loops(mesh, plane);
+    if loops.is_empty() {
+        let along = mesh.verts.iter().map(|p| p.dot(plane.n));
+        let (lo, hi) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| (lo.min(d), hi.max(d)));
+        return Err(format!(
+            "section {} does not cut the part (it spans {lo:.3}..{hi:.3} along the plane normal)",
+            plane.label
+        ));
+    }
+    let rep = SectionReport::from_loops(plane, &loops);
+    let (w_u, w_v) = (rep.size[0].max(1e-9), rep.size[1].max(1e-9));
+    let scale = (940.0 / w_u).min(640.0 / w_v);
+    let ox = 90.0 + 0.5 * (940.0 - w_u * scale);
+    let oy = 90.0 + 0.5 * (640.0 - w_v * scale);
+    let px = |a: f64| ox + (a - rep.bbox_min[0]) * scale;
+    let py = |b: f64| oy + (rep.bbox_max[1] - b) * scale;
+    let (min_x, max_x, min_y, max_y) = (px(rep.bbox_min[0]), px(rep.bbox_max[0]), py(rep.bbox_max[1]), py(rep.bbox_min[1]));
+
+    let mut svg = String::with_capacity(loops.iter().map(Vec::len).sum::<usize>() * 24 + 4096);
+    let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;");
+    svg.push_str(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" width="1200" height="900">
+<rect width="1200" height="900" fill="#f8fafc"/>
+<rect x="20" y="20" width="1160" height="860" fill="none" stroke="#1e293b" stroke-width="2"/>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
+<pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#475569" stroke-width="1"/></pattern></defs>
+"##,
+    );
+    svg.push_str(&format!(
+        r##"<text x="36" y="52" font-family="ui-monospace, Menlo, monospace" font-size="15" font-weight="700" fill="#475569">SECTION A-A ({}) - view from {}, horizontal = {}, vertical = {}</text>
+"##,
+        esc(&rep.plane),
+        plane.view,
+        &rep.axes[..1],
+        &rep.axes[1..]
+    ));
+
+    let step = nice_step(w_u.max(w_v));
+    let decimals = (-step.log10().floor()).clamp(0.0, 6.0) as usize;
+    svg.push_str(r##"<g stroke="#e2e8f0" stroke-width="1" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#94a3b8">"##);
+    let ticks = |lo: f64, hi: f64| {
+        let first = (lo / step).ceil() as i64;
+        let last = (hi / step).floor() as i64;
+        (first..=last).map(move |k| k as f64 * step)
+    };
+    for a in ticks(rep.bbox_min[0], rep.bbox_max[0]) {
+        svg.push_str(&format!(
+            r#"<line x1="{x:.1}" y1="{min_y:.1}" x2="{x:.1}" y2="{max_y:.1}"/><text x="{x:.1}" y="{:.1}" text-anchor="middle" stroke="none">{a:.decimals$}</text>"#,
+            min_y - 6.0,
+            x = px(a)
+        ));
+    }
+    for b in ticks(rep.bbox_min[1], rep.bbox_max[1]) {
+        svg.push_str(&format!(
+            r#"<line x1="{min_x:.1}" y1="{y:.1}" x2="{max_x:.1}" y2="{y:.1}"/><text x="{:.1}" y="{:.1}" text-anchor="end" stroke="none">{b:.decimals$}</text>"#,
+            min_x - 6.0,
+            py(b) + 3.0,
+            y = py(b)
+        ));
+    }
+    svg.push_str("</g>\n");
+
+    svg.push_str(r##"<path fill="url(#hatch)" fill-rule="nonzero" stroke="#0f172a" stroke-width="1.6" stroke-linejoin="round" d=""##);
+    for l in &loops {
+        for (k, p) in l.iter().enumerate() {
+            svg.push_str(&format!("{}{:.2} {:.2} ", if k == 0 { "M" } else { "L" }, px(p[0]), py(p[1])));
+        }
+        svg.push_str("Z ");
+    }
+    svg.push_str("\"/>\n");
+    push_dimensions(&mut svg, (min_x, max_x), (min_y, max_y), (rep.size[0], rep.size[1]));
+
+    svg.push_str(&format!(
+        r##"<g font-family="ui-monospace, Menlo, monospace">
+<rect x="615" y="795" width="555" height="75" fill="#ffffff" stroke="#1e293b" stroke-width="1.5"/>
+<line x1="615" y1="825" x2="1170" y2="825" stroke="#1e293b" stroke-width="1"/>
+<line x1="900" y1="825" x2="900" y2="870" stroke="#1e293b" stroke-width="1"/>
+<text x="628" y="815" font-size="14" font-weight="700" fill="#0f172a">PART: {}</text>
+<text x="1158" y="815" text-anchor="end" font-size="12" font-weight="700" fill="#2563eb">FORMA v0.4 SECTION</text>
+<text x="628" y="844" font-size="11" fill="#334155">PLANE: {}</text>
+<text x="628" y="861" font-size="11" fill="#334155">AREA: {:.4} m^2  |  PERIM: {:.3} m</text>
+<text x="912" y="844" font-size="11" fill="#334155">LOOPS: {}</text>
+<text x="912" y="861" font-size="11" fill="#334155">GRID: {step} m</text>
+</g>
+</svg>
+"##,
+        esc(title),
+        esc(&rep.plane),
+        rep.area,
+        rep.perimeter,
+        rep.loops
+    ));
+    Ok(svg)
+}
+
+/// SVG drawing for `mesh`: the section view for `section` (see `SectionPlane::parse`) when given, else the 4-view blueprint.
+pub fn render_svg(mesh: &PolyMesh, title: &str, section: Option<&str>) -> Result<String, String> {
+    match section {
+        Some(spec) => render_section_svg_string(mesh, title, &SectionPlane::parse(spec)?),
+        None => render_blueprint_svg_string(mesh, title),
+    }
 }
 
 const fn make_crc32_table() -> [u32; 256] {
