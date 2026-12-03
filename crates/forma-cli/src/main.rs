@@ -18,6 +18,13 @@ fn print_help() {
          USAGE:\n\
            forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--json] [--scene] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--view quad|front|back|right|left|top|iso] [--draw blueprint.svg] [file|-]\n\
            forma render [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
+           \n\
+         VIEW RENDER (any of these flags switches --render from the 4-view sheet to one camera):\n\
+           --camera ortho|persp  --yaw 45  --pitch 55  --size 768  --fit 1.1 | --ortho-scale S  --fov 35\n\
+           --target x,y,z  --sun camera-left|x,y,z  --sun-color r,g,b  --sun-strength 4.5  --sun-angle 5\n\
+           --sky r,g,b  --sky-strength 0.9  --ground r,g,b  --ground-z Z  --no-shadows  --ss 2  --exposure 0\n\
+           --parts a,b,c (render these parts together; default: the exported part)\n\
+           --turntable out.mp4|frames_dir  --frames 120  --fps 30 (360 deg orbit; camera and sun turn together)\n\
            forma draw --out blueprint.svg [file|-]\n\
            forma spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]\n\
            forma --help\n\
@@ -25,6 +32,111 @@ fn print_help() {
          Reads modeling commands from file or stdin, runs automatic topological invariant checks,\n\
          emits compact spatial/topological diagnostics to stdout, and exports deterministically."
     );
+}
+
+fn parse_num(flag: &str, val: &str) -> f64 {
+    val.trim().parse::<f64>().ok().filter(|x| x.is_finite()).unwrap_or_else(|| {
+        eprintln!("ERR: {flag} expects a number, got '{val}'");
+        process::exit(2);
+    })
+}
+
+fn parse_vec3(flag: &str, val: &str) -> forma_core::math::Vec3 {
+    let v: Vec<f64> = val.split(',').map(|p| parse_num(flag, p)).collect();
+    if v.len() != 3 {
+        eprintln!("ERR: {flag} expects x,y,z, got '{val}'");
+        process::exit(2);
+    }
+    forma_core::math::Vec3::new(v[0], v[1], v[2])
+}
+
+fn parse_rgb(flag: &str, val: &str) -> [f64; 3] {
+    let v = parse_vec3(flag, val);
+    [v.x, v.y, v.z]
+}
+
+/// Single-camera render and/or 360 degree turntable of the chosen parts.
+fn render_views(
+    scene: &Scene,
+    parts: Option<&[String]>,
+    opts: &forma_core::view::ViewOpts,
+    png: Option<&PathBuf>,
+    turntable: Option<&PathBuf>,
+    frames: usize,
+    fps: u32,
+) -> Result<(), String> {
+    use forma_core::view::{orbit_framing, png_bytes, render_view};
+    let owned: Vec<std::sync::Arc<forma_core::PolyMesh>> = match parts {
+        Some(names) => names
+            .iter()
+            .map(|n| scene.get_part(n).map(std::sync::Arc::clone).map_err(|e| e.to_string()))
+            .collect::<Result<_, _>>()?,
+        None => vec![std::sync::Arc::new(scene.merged_mesh(None).map_err(|e| e.to_string())?)],
+    };
+    let meshes: Vec<&forma_core::PolyMesh> = owned.iter().map(|m| m.as_ref()).collect();
+    let mut warned = false;
+    let mut report = |w: &[String]| {
+        if !warned {
+            for line in w {
+                eprintln!("WARN: {line}");
+            }
+            warned = true;
+        }
+    };
+    if let Some(path) = png {
+        let (img, w) = render_view(&meshes, opts)?;
+        report(&w);
+        std::fs::write(path, png_bytes(&img)).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    let Some(out) = turntable else { return Ok(()) };
+    let frames = frames.clamp(1, 3600);
+    let mut base = orbit_framing(&meshes, opts);
+    let is_video = matches!(out.extension().and_then(|e| e.to_str()), Some("mp4" | "mov" | "mkv" | "webm"));
+    if is_video {
+        // yuv420p needs even dimensions.
+        base.width += base.width % 2;
+        base.height += base.height % 2;
+    }
+    let mut ffmpeg = if is_video {
+        let bin = std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".into());
+        let child = Command::new(&bin)
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"])
+            .args(["-s", &format!("{}x{}", base.width, base.height), "-r", &fps.to_string(), "-i", "-"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart"])
+            .arg(out)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot start {bin} for {} (install ffmpeg, set FFMPEG_BIN, or pass a directory for PNG frames): {e}", out.display()))?;
+        Some(child)
+    } else {
+        std::fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
+        None
+    };
+    for i in 0..frames {
+        let mut v = base.clone();
+        v.yaw_deg = base.yaw_deg + 360.0 * i as f64 / frames as f64;
+        let (img, w) = render_view(&meshes, &v)?;
+        report(&w);
+        match ffmpeg.as_mut() {
+            Some(child) => {
+                let rgb: Vec<u8> = img.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                use std::io::Write;
+                child.stdin.as_mut().unwrap().write_all(&rgb).map_err(|e| format!("ffmpeg pipe: {e}"))?;
+            }
+            None => {
+                let f = out.join(format!("{i:04}.png"));
+                std::fs::write(&f, png_bytes(&img)).map_err(|e| format!("write {}: {e}", f.display()))?;
+            }
+        }
+    }
+    if let Some(mut child) = ffmpeg {
+        drop(child.stdin.take());
+        let status = child.wait().map_err(|e| format!("ffmpeg: {e}"))?;
+        if !status.success() {
+            return Err(format!("ffmpeg exited with {status}"));
+        }
+    }
+    Ok(())
 }
 
 fn export_with_blend_bridge(scene: &Scene, out: &PathBuf) -> Result<(), String> {
@@ -137,8 +249,13 @@ fn main() {
     let mut out_path: Option<PathBuf> = None;
     let mut render_path: Option<PathBuf> = None;
     let mut draw_path: Option<PathBuf> = None;
-    let mut render_size: usize = 512;
+    let mut render_size: Option<usize> = None;
     let mut render_view: String = "quad".into();
+    let mut view: Option<forma_core::view::ViewOpts> = None;
+    let mut parts: Option<Vec<String>> = None;
+    let mut turntable: Option<PathBuf> = None;
+    let mut frames: usize = 120;
+    let mut fps: u32 = 30;
     let mut in_file: Option<String> = None;
 
     let mut i = 1;
@@ -201,10 +318,10 @@ fn main() {
                     eprintln!("ERR: --size requires pixel integer");
                     process::exit(2);
                 }
-                render_size = args[i + 1].parse().unwrap_or_else(|_| {
+                render_size = Some(args[i + 1].parse().unwrap_or_else(|_| {
                     eprintln!("ERR: invalid --size '{}': expected positive integer", args[i + 1]);
                     process::exit(2);
-                });
+                }));
                 i += 2;
             }
             "--view" => {
@@ -213,6 +330,67 @@ fn main() {
                     process::exit(2);
                 }
                 render_view = args[i + 1].clone();
+                i += 2;
+            }
+            "--parts" if i + 1 < args.len() => {
+                parts = Some(args[i + 1].split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect());
+                i += 2;
+            }
+            "--turntable" if i + 1 < args.len() => {
+                turntable = Some(PathBuf::from(&args[i + 1]));
+                view.get_or_insert_with(Default::default);
+                i += 2;
+            }
+            "--frames" if i + 1 < args.len() => {
+                frames = parse_num(&args[i], &args[i + 1]) as usize;
+                i += 2;
+            }
+            "--fps" if i + 1 < args.len() => {
+                fps = parse_num(&args[i], &args[i + 1]).max(1.0) as u32;
+                i += 2;
+            }
+            "--no-shadows" => {
+                view.get_or_insert_with(Default::default).shadows = false;
+                i += 1;
+            }
+            flag @ ("--camera" | "--yaw" | "--pitch" | "--fit" | "--ortho-scale" | "--fov" | "--target" | "--sun"
+            | "--sun-color" | "--sun-strength" | "--sun-angle" | "--sky" | "--sky-strength" | "--ground"
+            | "--ground-z" | "--ss" | "--exposure" | "--width" | "--height") => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: {flag} requires a value");
+                    process::exit(2);
+                }
+                let (v, val) = (view.get_or_insert_with(Default::default), args[i + 1].as_str());
+                match flag {
+                    "--camera" => {
+                        v.projection = match val {
+                            "ortho" => forma_core::view::Projection::Ortho,
+                            "persp" | "perspective" => forma_core::view::Projection::Persp,
+                            other => {
+                                eprintln!("ERR: --camera must be ortho or persp, got '{other}'");
+                                process::exit(2);
+                            }
+                        }
+                    }
+                    "--yaw" => v.yaw_deg = parse_num(flag, val),
+                    "--pitch" => v.pitch_deg = parse_num(flag, val),
+                    "--fit" => v.fit = parse_num(flag, val),
+                    "--ortho-scale" => v.ortho_scale = Some(parse_num(flag, val)),
+                    "--fov" => v.fov_deg = parse_num(flag, val),
+                    "--target" => v.target = Some(parse_vec3(flag, val)),
+                    "--sun" => v.sun_dir = if val == "camera-left" { None } else { Some(parse_vec3(flag, val)) },
+                    "--sun-color" => v.sun_color = parse_rgb(flag, val),
+                    "--sun-strength" => v.sun_strength = parse_num(flag, val),
+                    "--sun-angle" => v.sun_angle_deg = parse_num(flag, val),
+                    "--sky" => v.sky_color = parse_rgb(flag, val),
+                    "--sky-strength" => v.sky_strength = parse_num(flag, val),
+                    "--ground" => v.ground = if val == "none" { None } else { Some(parse_rgb(flag, val)) },
+                    "--ground-z" => v.ground_z = Some(parse_num(flag, val)),
+                    "--ss" => v.supersample = parse_num(flag, val) as u32,
+                    "--exposure" => v.exposure = parse_num(flag, val),
+                    "--width" => v.width = parse_num(flag, val) as u32,
+                    _ => v.height = parse_num(flag, val) as u32,
+                }
                 i += 2;
             }
             "--strict" => {
@@ -283,8 +461,17 @@ fn main() {
                     process::exit(1);
                 }
             }
-            if let Some(ref png) = render_path {
-                if let Err(e) = scene.render_preview_view(png, None, render_size, &render_view) {
+            if let Some(mut v) = view.take() {
+                if let Some(sz) = render_size {
+                    v.width = sz as u32;
+                    v.height = sz as u32;
+                }
+                if let Err(e) = render_views(&scene, parts.as_deref(), &v, render_path.as_ref(), turntable.as_ref(), frames, fps) {
+                    eprintln!("ERR: render failed: {e}");
+                    process::exit(1);
+                }
+            } else if let Some(ref png) = render_path {
+                if let Err(e) = scene.render_preview_view(png, None, render_size.unwrap_or(512), &render_view) {
                     eprintln!("ERR: render failed: {e}");
                     process::exit(1);
                 }
