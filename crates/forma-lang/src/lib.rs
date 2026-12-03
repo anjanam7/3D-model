@@ -43,26 +43,15 @@ pub fn eval_script(scene: &mut Scene, dialect: Dialect, src: &str) -> Result<Obs
         }
         map
     };
-    scene.take_notes();
-    scene.take_warnings();
-    scene.push_undo();
-    let res = match dialect {
+    scene.eval_transaction(|scene| match dialect {
         Dialect::Pipe => pipeline::eval_pipe(scene, src),
         Dialect::Compact => compact::eval_compact(scene, src),
-    };
-    match res {
-        Ok(()) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            #[cfg(target_arch = "wasm32")]
-            let ms = 0.0;
-            Ok(scene.observe(ms, Some(&prev)))
-        }
-        Err(err) => {
-            let _ = scene.undo();
-            Err(err)
-        }
-    }
+    })?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    #[cfg(target_arch = "wasm32")]
+    let ms = 0.0;
+    Ok(scene.observe(ms, Some(&prev)))
 }
 
 /// Formal GBNF grammar for zero-syntax-error constrained decoding (llama.cpp / XGrammar / vLLM).

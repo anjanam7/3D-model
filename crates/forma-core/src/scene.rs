@@ -54,8 +54,8 @@ pub struct Observation {
 pub struct Scene {
     parts: BTreeMap<String, Arc<PolyMesh>>,
     last_modified: Option<String>,
-    snapshots: BTreeMap<String, SceneSnapshot>,
-    undo_stack: Vec<SceneSnapshot>,
+    snapshots: BTreeMap<String, Arc<SceneSnapshot>>,
+    undo_stack: Vec<Arc<SceneSnapshot>>,
     op_counter: u32,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
@@ -209,16 +209,49 @@ impl Scene {
             .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))
     }
 
-    pub fn push_undo(&mut self) {
-        self.undo_stack.push(SceneSnapshot {
+    fn snapshot(&self) -> SceneSnapshot {
+        SceneSnapshot {
             parts: self.parts.clone(),
             last_modified: self.last_modified.clone(),
             op_counter: self.op_counter,
             unit: self.unit,
-        });
+        }
+    }
+
+    fn restore(&mut self, snapshot: SceneSnapshot) {
+        self.parts = snapshot.parts;
+        self.last_modified = snapshot.last_modified;
+        self.op_counter = snapshot.op_counter;
+        self.unit = snapshot.unit;
+    }
+
+    pub fn push_undo(&mut self) {
+        self.undo_stack.push(Arc::new(self.snapshot()));
         if self.undo_stack.len() > 64 {
             self.undo_stack.remove(0);
         }
+    }
+
+    /// Evaluate a script with its own undo entry and restore the history on failure.
+    pub fn eval_transaction(
+        &mut self,
+        evaluate: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let before = self.snapshot();
+        let checkpoints = self.snapshots.clone();
+        let history = self.undo_stack.clone();
+        let notes = self.take_notes();
+        let warnings = self.take_warnings();
+        self.push_undo();
+        if let Err(error) = evaluate(self) {
+            self.restore(before);
+            self.snapshots = checkpoints;
+            self.undo_stack = history;
+            self.query_notes = notes;
+            self.eval_warnings = warnings;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn checkpoint(&mut self, name: &str) {
@@ -229,12 +262,7 @@ impl Scene {
         }
         self.snapshots.insert(
             name.to_string(),
-            SceneSnapshot {
-                parts: self.parts.clone(),
-                last_modified: self.last_modified.clone(),
-                op_counter: self.op_counter,
-                unit: self.unit,
-            },
+            Arc::new(self.snapshot()),
         );
     }
 
@@ -245,19 +273,13 @@ impl Scene {
             .cloned()
             .ok_or_else(|| SceneError::UnknownCheckpoint(name.to_string()))?;
         self.push_undo();
-        self.parts = snap.parts;
-        self.last_modified = snap.last_modified;
-        self.op_counter = snap.op_counter;
-        self.unit = snap.unit;
+        self.restore(Arc::unwrap_or_clone(snap));
         Ok(())
     }
 
     pub fn undo(&mut self) -> Result<(), SceneError> {
         let snap = self.undo_stack.pop().ok_or(SceneError::NothingToUndo)?;
-        self.parts = snap.parts;
-        self.last_modified = snap.last_modified;
-        self.op_counter = snap.op_counter;
-        self.unit = snap.unit;
+        self.restore(Arc::unwrap_or_clone(snap));
         Ok(())
     }
 
