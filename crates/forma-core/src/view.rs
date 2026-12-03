@@ -56,6 +56,57 @@ pub struct ViewOpts {
     pub exposure: f64,
 }
 
+impl ViewOpts {
+    /// Set one option by its CLI flag name without the dashes (`yaw`, `ortho-scale`, `ground`, ...).
+    /// Vectors and colours are `x,y,z`; `camera` is `ortho|persp`; `sun` also takes `camera-left`;
+    /// `ground` also takes `none`; `size` sets width and height; `shadows` is `true|false`.
+    pub fn set_opt(&mut self, key: &str, val: &str) -> Result<(), String> {
+        let num = || val.trim().parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("{key} expects a number, got '{val}'"));
+        let vec3 = || -> Result<Vec3, String> {
+            let v: Vec<f64> = val.split(',').map(|p| p.trim().parse::<f64>().ok().filter(|x| x.is_finite())).collect::<Option<_>>().unwrap_or_default();
+            match v[..] {
+                [x, y, z] => Ok(Vec3::new(x, y, z)),
+                _ => Err(format!("{key} expects x,y,z, got '{val}'")),
+            }
+        };
+        let rgb = || vec3().map(|v| [v.x, v.y, v.z]);
+        match key {
+            "camera" => {
+                self.projection = match val {
+                    "ortho" => Projection::Ortho,
+                    "persp" | "perspective" => Projection::Persp,
+                    other => return Err(format!("camera must be ortho or persp, got '{other}'")),
+                }
+            }
+            "yaw" => self.yaw_deg = num()?,
+            "pitch" => self.pitch_deg = num()?,
+            "fit" => self.fit = num()?,
+            "ortho-scale" => self.ortho_scale = Some(num()?),
+            "fov" => self.fov_deg = num()?,
+            "target" => self.target = Some(vec3()?),
+            "sun" => self.sun_dir = if val == "camera-left" { None } else { Some(vec3()?) },
+            "sun-color" => self.sun_color = rgb()?,
+            "sun-strength" => self.sun_strength = num()?,
+            "sun-angle" => self.sun_angle_deg = num()?,
+            "sky" => self.sky_color = rgb()?,
+            "sky-strength" => self.sky_strength = num()?,
+            "ground" => self.ground = if val == "none" { None } else { Some(rgb()?) },
+            "ground-z" => self.ground_z = Some(num()?),
+            "ss" => self.supersample = num()? as u32,
+            "exposure" => self.exposure = num()?,
+            "width" => self.width = num()? as u32,
+            "height" => self.height = num()? as u32,
+            "size" => {
+                self.width = num()? as u32;
+                self.height = self.width;
+            }
+            "shadows" => self.shadows = val != "false" && val != "0",
+            other => return Err(format!("unknown view option '{other}'")),
+        }
+        Ok(())
+    }
+}
+
 impl Default for ViewOpts {
     fn default() -> Self {
         Self {

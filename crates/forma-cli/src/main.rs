@@ -48,20 +48,6 @@ fn parse_num(flag: &str, val: &str) -> f64 {
     })
 }
 
-fn parse_vec3(flag: &str, val: &str) -> forma_core::math::Vec3 {
-    let v: Vec<f64> = val.split(',').map(|p| parse_num(flag, p)).collect();
-    if v.len() != 3 {
-        eprintln!("ERR: {flag} expects x,y,z, got '{val}'");
-        process::exit(2);
-    }
-    forma_core::math::Vec3::new(v[0], v[1], v[2])
-}
-
-fn parse_rgb(flag: &str, val: &str) -> [f64; 3] {
-    let v = parse_vec3(flag, val);
-    [v.x, v.y, v.z]
-}
-
 /// Animation playback options for `render_views`.
 #[derive(Default)]
 struct AnimOpts {
@@ -540,35 +526,9 @@ fn main() {
                     process::exit(2);
                 }
                 let (v, val) = (view.get_or_insert_with(Default::default), args[i + 1].as_str());
-                match flag {
-                    "--camera" => {
-                        v.projection = match val {
-                            "ortho" => forma_core::view::Projection::Ortho,
-                            "persp" | "perspective" => forma_core::view::Projection::Persp,
-                            other => {
-                                eprintln!("ERR: --camera must be ortho or persp, got '{other}'");
-                                process::exit(2);
-                            }
-                        }
-                    }
-                    "--yaw" => v.yaw_deg = parse_num(flag, val),
-                    "--pitch" => v.pitch_deg = parse_num(flag, val),
-                    "--fit" => v.fit = parse_num(flag, val),
-                    "--ortho-scale" => v.ortho_scale = Some(parse_num(flag, val)),
-                    "--fov" => v.fov_deg = parse_num(flag, val),
-                    "--target" => v.target = Some(parse_vec3(flag, val)),
-                    "--sun" => v.sun_dir = if val == "camera-left" { None } else { Some(parse_vec3(flag, val)) },
-                    "--sun-color" => v.sun_color = parse_rgb(flag, val),
-                    "--sun-strength" => v.sun_strength = parse_num(flag, val),
-                    "--sun-angle" => v.sun_angle_deg = parse_num(flag, val),
-                    "--sky" => v.sky_color = parse_rgb(flag, val),
-                    "--sky-strength" => v.sky_strength = parse_num(flag, val),
-                    "--ground" => v.ground = if val == "none" { None } else { Some(parse_rgb(flag, val)) },
-                    "--ground-z" => v.ground_z = Some(parse_num(flag, val)),
-                    "--ss" => v.supersample = parse_num(flag, val) as u32,
-                    "--exposure" => v.exposure = parse_num(flag, val),
-                    "--width" => v.width = parse_num(flag, val) as u32,
-                    _ => v.height = parse_num(flag, val) as u32,
+                if let Err(e) = v.set_opt(flag.trim_start_matches("--"), val) {
+                    eprintln!("ERR: --{e}");
+                    process::exit(2);
                 }
                 i += 2;
             }

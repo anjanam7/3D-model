@@ -83,7 +83,7 @@ Ops (`|` or `op(m,...)`; `add`/`cut` take `at=(x,y,z)` or `[...]`):
 - `move(x,y,z)` | `rot(rx,ry,rz)` | `scale(sx,sy,sz)` | `align(x|y|z, min|center|max, val)` | `on(base)` | `align_z0(z)`
 - `mat(name, color=(r,g,b), metallic=0.1, roughness=0.5)` | `color(r,g,b)` | `clearance(a,b)` | `section(p,z)`
 - `units("mm")` (m|cm|mm|um|in|ft): declare the unit your numbers are in; .3mf/.step carry it, .glb is scaled to metres
-More: `inspect(topic="deform|curves|uv|remesh|scene")`"#;
+More: `inspect(topic="deform|curves|uv|remesh|scene|render")`"#;
 
 /// Progressive on-demand Tier-1 domain specs (paid 0 tokens unless requested!).
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
@@ -120,9 +120,16 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         ),
         "scene" => Ok(
             "Forma-Pipe // Multi-Object glTF Scene Graph:\n\
-             - Pass `scene: true` to MCP `export` or `--scene` to `forma eval --out scene.glb` to export all named parts as separate glTF 2.0 nodes with shared Arc<PolyMesh> instancing."
+             - Pass `scene: true` to MCP `export` or `--scene` to `forma eval --out scene.glb` to export all named parts as separate glTF 2.0 nodes with shared Arc<PolyMesh> instancing; textures, emissive, skins and clips are kept per part."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        "render" | "view" | "anim" => Ok(
+            "Forma-Pipe // Camera Renders & Rigged Clips:\n\
+             - MCP `export(path=\"x.png\", size=720, view=\"ortho yaw=45 pitch=55 ground=0.62,0.55,0.45 clip=Walk t=0.5 in_place\")` — one camera instead of the 4-view sheet\n\
+             - view keys: `ortho|persp`, `yaw`, `pitch`, `fov`, `fit`, `ortho-scale`, `target=x,y,z`, `sun=x,y,z|camera-left`, `sun-color`, `sun-strength`, `sun-angle`, `sky`, `sky-strength`, `ground=r,g,b|none`, `ground-z`, `ss=1..4`, `exposure`, `shadows=false`; rigged parts: `clip=NAME`, `t=SECONDS`, `in_place`\n\
+             - CLI: the same keys as flags (`--yaw 45`), plus `--turntable spin.mp4 --frames 120`, `--clip-list`, `--anim walk.mp4 --clip Walk --loops 4 --in-place`\n\
+             - `load()` keeps glTF skins, joints and TRS clips; `move/scale/rot/decimate` keep the rig; `.glb` export writes it back"
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, render)")),
     }
 }
 

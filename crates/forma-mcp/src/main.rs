@@ -58,7 +58,8 @@ fn tools_schema() -> Value {
                     "path": { "type": "string" },
                     "part": { "type": "string" },
                     "scene": { "type": "boolean" },
-                    "size": { "type": "integer" }
+                    "size": { "type": "integer" },
+                    "view": { "type": "string" }
                 },
                 "required": ["path"]
             }
@@ -134,6 +135,13 @@ fn handle_tool_call(scene: &mut Scene, name: &str, args: &Value) -> (bool, Strin
                     },
                     Err(e) => (true, format!("ERR: {e}")),
                 }
+            } else if let (true, Some(view)) = (is_png, args.get("view").and_then(|v| v.as_str())) {
+                let sz = args.get("size").and_then(|v| v.as_u64()).map(|s| s as u32);
+                let t0 = std::time::Instant::now();
+                match render_camera(scene, part, view, sz, &path) {
+                    Ok(w) => (false, format!("OK rendered camera view '{p}' [{:.0}ms]{w}", t0.elapsed().as_secs_f64() * 1000.0)),
+                    Err(e) => (true, format!("ERR: {e}")),
+                }
             } else if is_png {
                 let sz = args.get("size").and_then(|v| v.as_u64()).unwrap_or(512) as usize;
                 let t0 = std::time::Instant::now();
@@ -159,6 +167,42 @@ fn handle_tool_call(scene: &mut Scene, name: &str, args: &Value) -> (bool, Strin
         }
         other => (true, format!("ERR: unknown tool '{other}'")),
     }
+}
+
+/// One-camera render for `export(path="x.png", view="key=value ...")`: the CLI's camera flags
+/// without dashes, plus `clip=NAME`, `t=SECONDS` and `in_place=true` for rigged parts.
+fn render_camera(scene: &Scene, part: Option<&str>, view: &str, size: Option<u32>, path: &std::path::Path) -> Result<String, String> {
+    use forma_core::view::{png_bytes, render_view, ViewOpts};
+    let mut opts = ViewOpts::default();
+    if let Some(s) = size {
+        opts.set_opt("size", &s.to_string())?;
+    }
+    let (mut clip, mut t, mut in_place) = (None, None, false);
+    for tok in view.split_whitespace() {
+        let (k, v) = tok.split_once('=').unwrap_or((tok, ""));
+        match (k.trim_start_matches("--"), v) {
+            ("ortho" | "persp", "") => opts.set_opt("camera", k)?,
+            ("clip", v) => clip = Some(v.to_string()),
+            ("t" | "time", v) => t = Some(v.parse::<f64>().map_err(|_| format!("t expects seconds, got '{v}'"))?),
+            ("in_place" | "in-place", v) => in_place = v.is_empty() || v == "true" || v == "1",
+            (k, v) => opts.set_opt(k, v)?,
+        }
+    }
+    let mesh = scene.merged_mesh(part).map_err(|e| e.to_string())?;
+    let mesh = match (&mesh.skin, clip.is_some() || t.is_some()) {
+        (Some(skin), true) => {
+            let ci = match &clip {
+                Some(n) => Some(skin.rig.clip_index(n).ok_or_else(|| format!("no clip matching '{n}'"))?),
+                None => (!skin.rig.clips.is_empty()).then_some(0),
+            };
+            forma_core::skin::posed(&mesh, ci, t.unwrap_or(0.0), in_place)?
+        }
+        (None, true) => return Err("clip/t given but the part has no rig".into()),
+        _ => mesh,
+    };
+    let (img, warns) = render_view(&[&mesh], &opts)?;
+    std::fs::write(path, png_bytes(&img)).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(warns.iter().map(|w| format!("\nWARN: {w}")).collect())
 }
 
 fn main() {

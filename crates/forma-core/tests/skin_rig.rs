@@ -233,3 +233,40 @@ fn real_asset_decimated_export_still_animates() {
         }
     }
 }
+
+#[test]
+fn scene_export_keeps_every_parts_textures_skin_and_clips() {
+    use forma_core::{Material, Texture};
+    use std::sync::Arc;
+    let bar = Arc::new(read_glb_bytes(&rigged_bar()).unwrap());
+    let mut ball = forma_core::primitives::make_sphere(0.5, 16, 8, 1);
+    forma_core::uv::unwrap_lscm(&mut ball, 45.0, 0.01).unwrap();
+    let px = forma_core::texture::Rgba { w: 4, h: 4, px: vec![200; 64] };
+    let tex = Texture { name: "t".into(), mime: "image/png".into(), data: Arc::new(forma_core::texture::encode(&px, "image/png", 90.0).unwrap()) };
+    ball.assign_material(Material { name: "glow".into(), emissive: [2.0, 1.0, 0.5], base_color_tex: Some(tex), ..Default::default() }, None);
+    ball.translate(Vec3::new(3.0, 0.0, 0.0));
+    let ball = Arc::new(ball);
+    let glb = forma_core::export::write_scene_glb_bytes(&[("bar", &bar, [0.0; 3]), ("ball", &ball, [0.0; 3]), ("ball2", &ball, [0.0, 2.0, 0.0])], true).unwrap();
+
+    let jl = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jl]).unwrap();
+    assert_eq!(doc["meshes"].as_array().unwrap().len(), 2, "the two ball nodes share one mesh");
+    assert_eq!(doc["skins"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["animations"][0]["name"], "Bend");
+    assert_eq!(doc["images"].as_array().unwrap().len(), 1);
+    assert!(doc["extensionsUsed"].as_array().unwrap().iter().any(|e| e == "KHR_materials_emissive_strength"));
+
+    let back = read_glb_bytes(&glb).unwrap();
+    let tris = |m: &PolyMesh| (0..m.faces.len()).map(|f| m.triangulate_face(f).len()).sum::<usize>();
+    assert_eq!(tris(&back), tris(&bar) + 2 * tris(&ball));
+    assert!(back.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+    assert!(back.materials.iter().any(|m| m.base_color_tex.is_some() && m.emissive[0] > 0.9));
+    let skin = back.skin.as_ref().expect("the bar's skin survives the scene export");
+    assert_eq!(skin.rig.clip_index("Bend"), Some(0));
+    // The bar still bends; the balls ride their own nodes and stay put.
+    let posed_back = posed(&back, Some(0), 1.0, false).unwrap();
+    let bb = posed_back.aabb();
+    assert!(bb.max.x > 3.4 && bb.max.y > 1.4, "balls kept their placement: {bb:?}");
+    let vi = nearest(&back, Vec3::new(0.5, -0.5, 2.0));
+    assert!((posed_back.verts[vi] - Vec3::new(1.0, -0.5, 1.5)).len() < 1e-6);
+}

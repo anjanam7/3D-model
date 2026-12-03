@@ -1,6 +1,6 @@
 ---
 name: forma
-description: Create, modify, inspect, render, and export watertight 3D polyhedral models in milliseconds using Forma (a ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D modeling engine). Use whenever a task involves 3D mesh/CAD generation, mechanical parts, enclosures, brackets, threads, lofts, pipes, booleans, .glb/faceted .step/.3mf/.stl/.obj/.blend export, 4-view .png studio previews, or dimensioned .svg engineering blueprints.
+description: Create, modify, inspect, render, and export watertight 3D polyhedral models in milliseconds using Forma (a ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D modeling engine). Use whenever a task involves 3D mesh/CAD generation, mechanical parts, enclosures, brackets, threads, lofts, pipes, booleans, .glb/faceted .step/.3mf/.stl/.obj/.blend export, 4-view .png studio previews, dimensioned .svg engineering blueprints, or headless clean-up and review of imported game assets (textured or rigged .glb: trims, caps, mirroring, recolours, single-camera stills, turntables and animation clips as MP4).
 ---
 
 # Forma — Headless 3D Modeling Skill
@@ -25,7 +25,7 @@ Exposed tools (4 tools, 789 `o200k` tokens total):
 - `eval` — Run transactional `Forma-Pipe` code (`strict: true` auto-rolls back any non-manifold result) and return a ~100-token spatial diff (`WT`, `NM`, `g`, `vol`, `bbox`, `size`, tags).
 - `inspect` — Read current scene invariants and bounding boxes without mutating state.
 - `tx` — Instant copy-on-write state control: `checkpoint`, `rollback`, `undo`, `reset`.
-- `export` — Export to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png` (4-view studio), or `.blend` (via optional Blender bridge).
+- `export` — Export to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.png` (4-view studio, or one camera with `view="ortho yaw=45 pitch=55 clip=Walk t=0.5"`; see `inspect(topic="render")`), or `.blend` (via optional Blender bridge). `scene: true` writes every part as its own node.
 
 ### Option B — CLI (single-shot Unix pipes)
 Use either the compiled native binary (`forma`) or the cross-platform npm CLI (`npx -y forma-3d`):
@@ -130,7 +130,27 @@ mug = body | add(handle)
 
 ---
 
-## 5. Troubleshooting & Best Practices
+## 5. Imported Game Assets (textures, rigs, renders)
+
+`load("asset.glb")` keeps per-corner UVs, base-colour and emissive textures, materials, and for rigged files the skin, joints and TRS animation clips (LINEAR/STEP/CUBICSPLINE). These survive `move`/`rot`/`scale`/`align`, `decimate` (UV seams and joint influences kept) and `.glb` export.
+
+- **Trim, cap, mirror:** `add`/`cut`/`intersect` keep UVs and materials. Faces the tool adds (caps) take `cap="nearest"` (colour of the cut face beside them), `cap=(r,g,b)` (flat, linear), `cap_at=(x,y,z)` (atlas colour there) or the tool's own material (default). A single axis-aligned `box` cut/intersect is exact and fast — prefer it on scanned/AI meshes. `mirror(x, keep="neg"|"pos")` keeps one half and welds its mirror image.
+- **Recolour / light:** `paint(color=, emissive=, strength=, box=[(..),(..)], uv=[(u0,v0),(u1,v1)], faces=tag)`; `textures(max=1024, format="webp")` shrinks embedded textures.
+- **Review renders (CLI):** any camera flag turns `--render x.png` into one camera: `--camera ortho|persp --yaw 45 --pitch 55 --size 720 --ortho-scale S --target x,y,z --ground r,g,b --sun x,y,z|camera-left --ss 1..4`. `--turntable spin.mp4 --frames 120` orbits; `--clip-list` lists clips; `--anim walk.mp4 --clip Walk --loops 4 --in-place` plays one (`--clip Walk --time 0.5` for a still).
+
+### Tileable Wall Segment From a Scanned Mesh
+```forma
+wall = load("raw_wall.glb")
+  | intersect(box(0.9, 2, 3), at=(-0.45, 0, 0), cap="nearest")
+  | decimate(faces=4500)
+  | mirror(x, keep="neg")
+  | align(z, min, 0)
+```
+Decimate the capped half *before* mirroring so both ends keep identical profiles.
+
+---
+
+## 6. Troubleshooting & Best Practices
 
 - **Through-cuts:** Always make cutting cylinders/boxes taller than the target solid (e.g., cut a `0.4`-thick plate with a `1.0`-tall cylinder) to avoid grazing coplanar ambiguity.
 - **Overlapping joins:** When joining two solids with `add()` (like a bolt head + thread or mug body + handle), overlap them slightly (`0.02` units) rather than kissing at an exact zero-thickness plane.
