@@ -92,6 +92,7 @@ forma spec --gbnf > forma_pipe.gbnf
 ## 5. Common Pitfalls & Best Practices
 
 - **Cutting through-holes cleanly:** Make cutting cylinders slightly taller than the target plate (e.g., `cyl(0.5, 1.0)` for a `0.4` thick plate) to avoid grazing coplanar caps.
+- **Rounding edges:** `| fillet(edges, r, segs=4)` is a true constant-radius round (selectors `vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `sharp`, `all`, or `"between:top,front"`). Fillet *before* `shell` and before cutting holes through the filleted faces; it returns a `fillet:` error (instead of bad geometry) if `r` is too large or a corner is unsupported. `bevel` remains the chamfer / Z-prism rounder.
 - **Multi-hole patterns:** Pass `at=[(x1,y1,z1), (x2,y2,z2), ...]` in a single `| cut(...)` or `| add(...)` call—Forma automatically batches pairwise-disjoint booleans in one pass.
 - **Sharp revolved/mechanical subsurf:** Use `subsurf(1, crease=true)` if you want smooth curvature without shrinking sharp rims.
 - **Exporting for downstream tools:** Use `.glb` for web/Blender/Three.js (glTF 2.0 Y-up, PBR materials + LSCM/triplanar UVs), faceted `.step` (watertight planar-face ISO 10303-21 solid; no analytic cylinders/NURBS) for reference/assembly import into SolidWorks/Fusion 360/FreeCAD, `.3mf`/`.stl` for 3D printing, `.svg` for dimensioned blueprints, and `.blend` via Blender bridge.

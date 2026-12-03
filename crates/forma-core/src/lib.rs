@@ -4,7 +4,7 @@
 //! - Double-precision polyhedral meshes with persistent topological lineage/tags
 //! - Semantic & geometric selectors (zero reliance on fragile integer indices)
 //! - Tolerance-guided BVH-localized CSG booleans with coplanar tie-breaking, repair, and perturbation retry
-//! - Catmull-Clark subdivision, polyhedral bevel, extrude, inset, revolve, sweep, shell, solidify, deformers
+//! - Catmull-Clark subdivision, polyhedral bevel, constant-radius fillet, extrude, inset, revolve, sweep, shell, solidify, deformers
 //! - Copy-on-write (Arc) transactional snapshots/rollback and automatic topological invariants
 //! - Compact (~100-token) spatial/topological observation & delta channel
 //! - Native binary GLB (glTF 2.0 Y-up), faceted STEP AP214, 3MF, OBJ, and binary STL export
@@ -13,6 +13,7 @@ pub mod boolean;
 pub mod curves;
 pub mod deform;
 pub mod export;
+pub mod fillet;
 pub mod import;
 pub mod invariants;
 pub mod math;

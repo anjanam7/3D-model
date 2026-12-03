@@ -79,7 +79,7 @@ Primitives (`at=(x,y,z)` or `[(x,y,z),...]`; `z0=Z` sets bottom):
 - `extrude2d([(x,y),...], z0, z1, holes=)` | `pipe(ro,ri,h)` | `loft([(z,[(x,y),...]),...])` | `thread(r0,r1,pitch,turns)`
 Ops (`|` or `op(m,...)`; `add`/`cut` take `at=(x,y,z)` or `[...]`):
 - `add(b, at=)` | `cut(b, at=)` | `intersect(b)` | `mirror(x|y|z)` | `array(n,step)` | `radial(n,r=,axis=z)` | `shell(t, open_top=true)` | `subsurf(levels=1, crease=false)`
-- `bevel(edges, w, segs=1)` (vertical|top_rim|bottom_rim|outer_rim|sharp|all) | `extrude(faces, d)` | `inset(faces, amt, depth=0)`
+- `bevel(edges, w, segs=1)` (vertical|top_rim|bottom_rim|outer_rim|sharp|all) | `fillet(edges, r, segs=4)` | `extrude(faces, d)` | `inset(faces, amt, depth=0)`
 - `move(x,y,z)` | `rot(rx,ry,rz)` | `scale(sx,sy,sz)` | `align(x|y|z, min|center|max, val)` | `on(base)` | `align_z0(z)`
 - `mat(name, color=(r,g,b), metallic=0.1, roughness=0.5)` | `color(r,g,b)` | `clearance(a,b)` | `section(p,z)`
 More: `inspect(topic="deform|curves|uv|remesh|scene")`"#;
@@ -130,6 +130,7 @@ EBNF:
         | 'arc' cx cy cz rx rz a0 a1 r [segs] | 'tube' r x0,y0,z0 ... | 'ext2' z0 z1 x0,y0 ...
   opts := ('@' x y z | 'z0' z | 'ax' x|y|z | 'rot' rx ry rz)*
   mod  := 'bev' ID vertical|top_rim|bottom_rim|outer_rim|sharp|all w [segs]
+        | 'fil' ID vertical|top_rim|bottom_rim|outer_rim|sharp|all r [segs]
         | 'shl' ID t [open|closed] | 'ext' ID top|bottom|sides d | 'ins' ID top|bottom a [d]
         | 'subdiv' ID n | 'mov'|'rot'|'scl' ID a b c | 'z0' ID z | 'mir' ID x|y|z
   tx   := 'ckpt' ID | 'rb' ID | 'undo'
@@ -168,5 +169,31 @@ mod tests {
             obs.warnings
         );
         assert!(obs.text.contains("WARN:"));
+    }
+
+    #[test]
+    fn test_fillet_pipe_functional_and_compact_forms() {
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        let obs = eval_script(
+            &mut s,
+            Dialect::Pipe,
+            "p = box(4, 3, 2) | fillet(vertical, 0.3, segs=8) | fillet(top_rim, r=0.2)\nq = fillet(box(2, 2, 2), all, 0.2, 6)\nr = box(2, 2, 2) | fillet(\"between:top,front\", 0.2)",
+        )
+        .unwrap();
+        assert!(obs.ok);
+        assert!(obs.text.contains("WT=ok") && obs.text.contains("fillet("), "{}", obs.text);
+
+        let obs = eval_script(&mut s, Dialect::Compact, "new c box 2 2 2\nfil c top_rim 0.2 4").unwrap();
+        assert!(obs.text.contains("WT=ok") && obs.text.contains("fillet("), "{}", obs.text);
+
+        let err = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1) | fillet(vertical, 0.1, segs=64)").unwrap_err();
+        assert!(err.contains("segs must be in 1..=32"), "{err}");
+        let err = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1) | fillet(all, 0.6)").unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        let err = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1) | fillet(vertical, rad=0.1)").unwrap_err();
+        assert!(err.contains("did you mean 'r'"), "{err}");
+        let err = eval_script(&mut s, Dialect::Pipe, "p = box(1, 1, 1) | fillet(\"between:top\", 0.1)").unwrap_err();
+        assert!(err.contains("between:"), "{err}");
     }
 }
