@@ -158,7 +158,7 @@ Per `contribute/forma-print.md` and `research/reports/nurb_inspection.md:146-150
 
 ## 5. Reproducibility & Verification Commands
 
-Run all commands from `/Users/samuelzeller/conductor/forma-print` (zero tracked files are modified):
+Run all commands from the repository root (zero tracked files are modified):
 
 ```bash
 # 1. Reproduce all live Tier A measurements (footprints, MCP o200k tokens, CLI p50/p95, 18-query RAG)
