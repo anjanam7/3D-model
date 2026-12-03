@@ -5,6 +5,7 @@
 //!   forma spec [--dialect pipe|compact]
 //!   forma version
 
+use forma_core::units::LengthUnit;
 use forma_core::Scene;
 use forma_lang::{eval_script, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF};
 use std::io::{self, Read};
@@ -16,9 +17,9 @@ fn print_help() {
         "forma 0.4.1 — ultra-fast, headless, watertight, LLM-native 3D modeling engine\n\
          \n\
          USAGE:\n\
-           forma eval [--dialect pipe|compact] [--strict|--no-strict] [--json] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--draw blueprint.svg] [file|-]\n\
+           forma eval [--dialect pipe|compact] [--strict|--no-strict] [--json] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--draw blueprint.svg] [--unit mm|cm|m|in|ft] [file|-]\n\
            forma render [--size 512] --out preview.png [file|-]\n\
-           forma draw --out blueprint.svg [file|-]\n\
+           forma draw [--unit mm|cm|m|in|ft] [--no-features] --out blueprint.svg [file|-]\n\
            forma spec [--dialect pipe|compact] [--gbnf]\n\
            forma --help\n\
          \n\
@@ -137,6 +138,8 @@ fn main() {
     let mut render_path: Option<PathBuf> = None;
     let mut draw_path: Option<PathBuf> = None;
     let mut render_size: usize = 512;
+    let mut unit: Option<LengthUnit> = None;
+    let mut draw_features = true;
     let mut in_file: Option<String> = None;
 
     let mut i = 1;
@@ -182,6 +185,21 @@ fn main() {
                 }
                 draw_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--unit" | "--units" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --unit requires value (mm|cm|m|in|ft)");
+                    process::exit(2);
+                }
+                unit = Some(LengthUnit::parse(&args[i + 1]).unwrap_or_else(|e| {
+                    eprintln!("ERR: {e}");
+                    process::exit(2);
+                }));
+                i += 2;
+            }
+            "--no-features" => {
+                draw_features = false;
+                i += 1;
             }
             "--size" => {
                 if i + 1 >= args.len() {
@@ -237,6 +255,10 @@ fn main() {
 
     match eval_script(&mut scene, dialect, &src) {
         Ok(obs) => {
+            if let Some(u) = unit {
+                scene.unit = u;
+            }
+            scene.blueprint_features = draw_features;
             if let Some(ref out) = out_path {
                 if export_scene {
                     match scene.export_scene_glb_bytes(true) {

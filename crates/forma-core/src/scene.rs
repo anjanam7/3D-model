@@ -9,6 +9,7 @@ use crate::mesh::PolyMesh;
 use crate::ops;
 use crate::primitives;
 use crate::selector::{EdgeSelector, FaceSelector};
+use crate::units::LengthUnit;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -61,6 +62,10 @@ pub struct Scene {
     pub assets: BTreeMap<String, Vec<u8>>,
     pub query_notes: Vec<String>,
     pub eval_warnings: Vec<String>,
+    /// Unit the model's coordinates are expressed in; labels blueprints (geometry is unit-agnostic).
+    pub unit: LengthUnit,
+    /// Annotate detected holes/cutouts on blueprints.
+    pub blueprint_features: bool,
 }
 
 impl Default for Scene {
@@ -84,6 +89,8 @@ impl Scene {
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
             eval_warnings: Vec::new(),
+            unit: LengthUnit::default(),
+            blueprint_features: true,
         }
     }
 
@@ -155,7 +162,18 @@ impl Scene {
     pub fn export_blueprint_svg(&self, path: &Path, part_opt: Option<&str>) -> Result<(), SceneError> {
         let mesh = self.merged_mesh(part_opt)?;
         let title = part_opt.or_else(|| self.last_part_name()).unwrap_or("forma_part");
-        crate::render::write_blueprint_svg(&mesh, title, path).map_err(SceneError::OpFailed)
+        crate::render::write_blueprint_svg_with(&mesh, title, path, &self.blueprint_options()).map_err(SceneError::OpFailed)
+    }
+
+    /// Render the dimensioned SVG blueprint of a part (or the last-modified part) in the scene's unit.
+    pub fn blueprint_svg_string(&self, part_opt: Option<&str>) -> Result<String, SceneError> {
+        let mesh = self.merged_mesh(part_opt)?;
+        let title = part_opt.or_else(|| self.last_part_name()).unwrap_or("FORMA PART");
+        crate::render::render_blueprint_svg_with(&mesh, title, &self.blueprint_options()).map_err(SceneError::OpFailed)
+    }
+
+    fn blueprint_options(&self) -> crate::render::BlueprintOptions {
+        crate::render::BlueprintOptions { unit: self.unit, features: self.blueprint_features }
     }
 
     /// Export ALL named scene parts as separate glTF 2.0 nodes (with shared `Arc<PolyMesh>` instancing).
@@ -529,6 +547,10 @@ impl Scene {
 
     pub fn export(&self, path: &Path, part_opt: Option<&str>) -> Result<MeshInvariants, SceneError> {
         let mesh = self.merged_mesh(part_opt)?;
+        if path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("svg")) {
+            self.export_blueprint_svg(path, part_opt)?;
+            return Ok(MeshInvariants::compute(&mesh));
+        }
         export_mesh(&mesh, path).map_err(SceneError::OpFailed)?;
         Ok(MeshInvariants::compute(&mesh))
     }

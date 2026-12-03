@@ -230,7 +230,7 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
     let inv = MeshInvariants::compute(&mesh);
     let out_bytes = match format.as_str() {
         "png" => forma_core::render::render_quad_png_bytes(&mesh, size),
-        "svg" => forma_core::render::render_blueprint_svg_string(&mesh, part.unwrap_or("FORMA PART")).map(|s| s.into_bytes()),
+        "svg" => scene.blueprint_svg_string(part).map(|s| s.into_bytes()).map_err(|e| e.to_string()),
         other => forma_core::export::export_mesh_bytes(&mesh, other),
     };
     match out_bytes {

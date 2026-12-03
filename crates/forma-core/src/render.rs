@@ -5,8 +5,11 @@
 //! overlays, and a zero-dependency pure-Rust PNG encoder (for VLM visual inspection without
 //! needing a GPU, X11/Wayland, or Blender).
 
+use crate::blueprint;
+use crate::features::detect_features;
 use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
+use crate::units::LengthUnit;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -631,16 +634,40 @@ fn adler32(data: &[u8]) -> u32 {
     (s2 << 16) | s1
 }
 
-/// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String.
+/// Presentation options for [`render_blueprint_svg_with`].
+#[derive(Debug, Clone, Copy)]
+pub struct BlueprintOptions {
+    /// Unit the model coordinates are expressed in; used for every dimension label.
+    pub unit: LengthUnit,
+    /// Annotate detected holes and cutouts (position ordinates + feature schedule).
+    pub features: bool,
+}
+
+impl Default for BlueprintOptions {
+    fn default() -> Self {
+        Self { unit: LengthUnit::default(), features: true }
+    }
+}
+
+/// Render a crisp vector 1200x900 orthographic + isometric SVG technical blueprint into a String
+/// (metres, hole/cutout annotations on). Use [`render_blueprint_svg_with`] to pick the unit.
 pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<String, String> {
+    render_blueprint_svg_with(mesh, title, &BlueprintOptions::default())
+}
+
+/// Render the SVG technical blueprint with explicit [`BlueprintOptions`].
+pub fn render_blueprint_svg_with(mesh: &PolyMesh, title: &str, opts: &BlueprintOptions) -> Result<String, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot draw blueprint of empty mesh".into());
     }
+    let unit = opts.unit;
     let inv = crate::invariants::MeshInvariants::compute(mesh);
     let bb = mesh.aabb();
     let center = bb.center();
     let sz = bb.size();
     let radius = (sz.len() * 0.5).max(1e-4);
+    let features = if opts.features { detect_features(mesh) } else { Vec::new() };
+    let feature_ids = blueprint::feature_ids(&features);
 
     // Collect crisp feature edges (dihedral > 22 deg or boundary)
     let face_normals: Vec<Vec3> = (0..mesh.faces.len()).map(|fi| mesh.face_normal(fi)).collect();
@@ -664,10 +691,11 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
     }
 
     let w = 1200.0f64;
-    let h = 900.0f64;
+    let sheet_h = 900.0f64;
+    let h = sheet_h + blueprint::schedule_height(features.len());
     let mut svg = String::with_capacity(feature_edges.len() * 140 + 4096);
     svg.push_str(&format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="1200" height="900">
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="1200" height="{h}">
 <rect width="{w}" height="{h}" fill="#f8fafc"/>
 <rect x="20" y="20" width="1160" height="860" fill="none" stroke="#1e293b" stroke-width="2"/>
 <line x1="600" y1="20" x2="600" y2="880" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="6,4"/>
@@ -676,14 +704,15 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
 "##
     ));
 
-    let views: [(&str, OrthoCam, (f64, f64, f64, f64), Option<(f64, f64)>); 4] = [
-        ("FRONT (X-Z)", OrthoCam::from_dir(Vec3::new(0.0, 1.0, 0.0), Vec3::Z), (20.0, 20.0, 580.0, 430.0), Some((sz.x, sz.z))),
-        ("RIGHT (Y-Z)", OrthoCam::from_dir(Vec3::new(-1.0, 0.0, 0.0), Vec3::Z), (600.0, 20.0, 580.0, 430.0), Some((sz.y, sz.z))),
-        ("TOP (X-Y)", OrthoCam::from_dir(Vec3::new(0.0, 0.0, -1.0), Vec3::Y), (20.0, 450.0, 580.0, 430.0), Some((sz.x, sz.y))),
-        ("ISOMETRIC 3/4", OrthoCam::from_dir(Vec3::new(-1.0, 1.0, -0.78), Vec3::Z), (600.0, 450.0, 580.0, 340.0), None),
+    // (label, camera, viewport, overall dims, axis a feature must run along to show in this view)
+    let views: [(&str, OrthoCam, (f64, f64, f64, f64), Option<(f64, f64)>, Option<usize>); 4] = [
+        ("FRONT (X-Z)", OrthoCam::from_dir(Vec3::new(0.0, 1.0, 0.0), Vec3::Z), (20.0, 20.0, 580.0, 430.0), Some((sz.x, sz.z)), Some(1)),
+        ("RIGHT (Y-Z)", OrthoCam::from_dir(Vec3::new(-1.0, 0.0, 0.0), Vec3::Z), (600.0, 20.0, 580.0, 430.0), Some((sz.y, sz.z)), Some(0)),
+        ("TOP (X-Y)", OrthoCam::from_dir(Vec3::new(0.0, 0.0, -1.0), Vec3::Y), (20.0, 450.0, 580.0, 430.0), Some((sz.x, sz.y)), Some(2)),
+        ("ISOMETRIC 3/4", OrthoCam::from_dir(Vec3::new(-1.0, 1.0, -0.78), Vec3::Z), (600.0, 450.0, 580.0, 340.0), None, None),
     ];
 
-    for (label, cam, (vx, vy, vw, vh), dims) in &views {
+    for (label, cam, (vx, vy, vw, vh), dims, feature_axis) in &views {
         let scale = 0.34 * vw.min(*vh) / radius;
         let cx = vx + 0.5 * vw;
         let cy = vy + 0.5 * vh;
@@ -729,21 +758,38 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
 <line x1="{min_x:.1}" y1="{max_y:.1}" x2="{min_x:.1}" y2="{:.1}" stroke-opacity="0.45"/>
 <line x1="{max_x:.1}" y1="{max_y:.1}" x2="{max_x:.1}" y2="{:.1}" stroke-opacity="0.45"/>
 <line x1="{min_x:.1}" y1="{dy:.1}" x2="{max_x:.1}" y2="{dy:.1}" marker-start="url(#arr)" marker-end="url(#arr)"/>
-<text x="{:.1}" y="{:.1}" text-anchor="middle" stroke="none">{dim_h:.3} m</text>
+<text x="{:.1}" y="{:.1}" text-anchor="middle" stroke="none">{}</text>
 "##,
-                    dy + 5.0, dy + 5.0, 0.5 * (min_x + max_x), dy + 16.0
+                    dy + 5.0,
+                    dy + 5.0,
+                    0.5 * (min_x + max_x),
+                    dy + 16.0,
+                    unit.fmt_len_unit(*dim_h)
                 ));
                 let dx = max_x + 24.0;
                 svg.push_str(&format!(
                     r##"<line x1="{max_x:.1}" y1="{min_y:.1}" x2="{:.1}" y2="{min_y:.1}" stroke-opacity="0.45"/>
 <line x1="{max_x:.1}" y1="{max_y:.1}" x2="{:.1}" y2="{max_y:.1}" stroke-opacity="0.45"/>
 <line x1="{dx:.1}" y1="{min_y:.1}" x2="{dx:.1}" y2="{max_y:.1}" marker-start="url(#arr)" marker-end="url(#arr)"/>
-<text x="{:.1}" y="{:.1}" stroke="none">{dim_v:.3} m</text>
+<text x="{:.1}" y="{:.1}" stroke="none">{}</text>
 </g>
 "##,
-                    dx + 5.0, dx + 5.0, dx + 8.0, 0.5 * (min_y + max_y) + 4.0
+                    dx + 5.0,
+                    dx + 5.0,
+                    dx + 8.0,
+                    0.5 * (min_y + max_y) + 4.0,
+                    unit.fmt_len_unit(*dim_v)
                 ));
             }
+        }
+
+        if let Some(axis) = feature_axis {
+            let proj = |p: Vec3| {
+                let d = p - center;
+                (cx + d.dot(cam.right) * scale, cy - d.dot(cam.up) * scale)
+            };
+            let view = blueprint::ViewSpec { axis: *axis, bb: &bb, unit, scale };
+            blueprint::view_annotations(&mut svg, &features, &feature_ids, &view, &proj);
         }
     }
 
@@ -757,21 +803,35 @@ pub fn render_blueprint_svg_string(mesh: &PolyMesh, title: &str) -> Result<Strin
 <line x1="900" y1="825" x2="900" y2="870" stroke="#1e293b" stroke-width="1"/>
 <text x="628" y="815" font-size="14" font-weight="700" fill="#0f172a">PART: {esc_title}</text>
 <text x="1158" y="815" text-anchor="end" font-size="12" font-weight="700" fill="#2563eb">FORMA v0.4 CAD</text>
-<text x="628" y="844" font-size="11" fill="#334155">SIZE: {:.3} x {:.3} x {:.3} m</text>
-<text x="628" y="861" font-size="11" fill="#334155">VOL:  {:.4} m^3  |  GENUS: {}</text>
+<text x="628" y="844" font-size="11" fill="#334155">SIZE: {} x {} x {} {unit}</text>
+<text x="628" y="861" font-size="11" fill="#334155">VOL:  {}  |  GENUS: {}</text>
 <text x="912" y="844" font-size="11" fill="#334155">MESH: V={} F={}</text>
 <text x="912" y="861" font-size="11" font-weight="700" fill="#059669">{wt_str}</text>
 </g>
-</svg>
 "##,
-        sz.x, sz.y, sz.z, inv.volume, inv.genus, inv.verts, inv.faces
+        unit.fmt_len(sz.x),
+        unit.fmt_len(sz.y),
+        unit.fmt_len(sz.z),
+        unit.fmt_volume_unit(inv.volume),
+        inv.genus,
+        inv.verts,
+        inv.faces
     ));
+    if !features.is_empty() {
+        svg.push_str(&blueprint::schedule_svg(&features, &feature_ids, &bb, unit, sheet_h));
+    }
+    svg.push_str("</svg>\n");
     Ok(svg)
 }
 
 /// Export a crisp vector 1200x900 orthographic + isometric SVG technical blueprint to disk.
 pub fn write_blueprint_svg(mesh: &PolyMesh, title: &str, path: &Path) -> Result<(), String> {
-    let svg = render_blueprint_svg_string(mesh, title)?;
+    write_blueprint_svg_with(mesh, title, path, &BlueprintOptions::default())
+}
+
+/// Export the SVG technical blueprint to disk with explicit [`BlueprintOptions`].
+pub fn write_blueprint_svg_with(mesh: &PolyMesh, title: &str, path: &Path, opts: &BlueprintOptions) -> Result<(), String> {
+    let svg = render_blueprint_svg_with(mesh, title, opts)?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let mut bw = BufWriter::new(f);
     bw.write_all(svg.as_bytes()).map_err(|e| e.to_string())?;

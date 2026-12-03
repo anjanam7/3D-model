@@ -89,7 +89,10 @@ forma spec                                       # ~355-token language reference
 forma eval --strict --out out.glb script.forma   # transactional eval + ~100-tok spatial diff
 forma render --out preview.png script.forma      # 4-view studio PNG (~4 ms, zero GPU)
 forma draw --out blueprint.svg script.forma      # dimensioned vector engineering blueprint
+forma draw --unit mm --out blueprint.svg script.forma  # label dimensions in mm (or `units("mm")` in the script)
 ```
+
+`forma draw` dimensions the overall size and auto-detects axis-aligned holes and cutouts, adding ordinate position dimensions on the views and a feature schedule (diameter/size, position from the part's min corner, depth). Units only label the drawing; geometry is never scaled (default `m`). See `forma spec --topic units`.
 
 ---
 

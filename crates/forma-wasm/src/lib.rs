@@ -250,9 +250,10 @@ pub extern "C" fn forma_session_export(
                 forma_core::render::render_quad_png_bytes(&mesh, sz)
             }
             "svg" => {
-                let title = part_opt.as_deref().unwrap_or("FORMA PART");
-                forma_core::render::render_blueprint_svg_string(&mesh, title)
+                scene
+                    .blueprint_svg_string(part_opt.as_deref())
                     .map(|svg| svg.into_bytes())
+                    .map_err(|e| e.to_string())
             }
             other => forma_core::export::export_mesh_bytes(&mesh, other),
         };

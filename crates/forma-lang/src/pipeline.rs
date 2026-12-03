@@ -10,6 +10,7 @@
 use forma_core::boolean::BoolOp;
 use forma_core::math::Vec3;
 use forma_core::selector::{EdgeSelector, FaceSelector};
+use forma_core::units::LengthUnit;
 use forma_core::{PolyMesh, Scene};
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -296,6 +297,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "section" => &["part", "z"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
         "undo" => &[],
+        "units" | "unit" => &["name", "unit"],
         "box" => &["sx", "x", "w", "width", "sy", "y", "d", "depth", "sz", "z", "h", "height", "rot", "rotate", "at", "center", "z0"],
         "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "rot", "rotate", "at", "center", "z0"],
         "cone" | "frustum" => &["r0", "r_bot", "r_bottom", "r1", "r_top", "h", "height", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
@@ -698,6 +700,11 @@ impl<'a> Parser<'a> {
             }
             "undo" => {
                 self.scene.undo().map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(Val::Bool(true));
+            }
+            "units" | "unit" => {
+                let name = pos.first().or_else(|| kw.get("name")).or_else(|| kw.get("unit")).ok_or(format!("{ctx}: missing unit name"))?.as_str(&ctx)?;
+                self.scene.unit = LengthUnit::parse(name).map_err(|e| format!("{ctx}: {e}"))?;
                 return Ok(Val::Bool(true));
             }
             "del" | "remove" => {

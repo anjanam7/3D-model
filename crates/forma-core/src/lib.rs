@@ -9,10 +9,12 @@
 //! - Compact (~100-token) spatial/topological observation & delta channel
 //! - Native binary GLB (glTF 2.0 Y-up), faceted STEP AP214, 3MF, OBJ, and binary STL export
 
+mod blueprint;
 pub mod boolean;
 pub mod curves;
 pub mod deform;
 pub mod export;
+pub mod features;
 pub mod import;
 pub mod invariants;
 pub mod math;
@@ -24,6 +26,7 @@ pub mod render;
 pub mod scene;
 pub mod selector;
 pub mod spatial;
+pub mod units;
 pub mod uv;
 
 pub use invariants::MeshInvariants;

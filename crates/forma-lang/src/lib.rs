@@ -117,7 +117,13 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Multi-Object glTF Scene Graph:\n\
              - Pass `scene: true` to MCP `export` or `--scene` to `forma eval --out scene.glb` to export all named parts as separate glTF 2.0 nodes with shared Arc<PolyMesh> instancing."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        "units" | "draw" | "blueprint" => Ok(
+            "Forma-Pipe // Units & Blueprints:\n\
+             - `units(\"mm\")` — declare what one model unit is (`mm|cm|m|in|ft`, default `m`); labels `forma draw` / `.svg` exports. Geometry is not scaled.\n\
+             - CLI: `forma draw --unit mm --out part.svg script.forma` (overrides the script's `units()`); compact dialect: `units mm`\n\
+             - Blueprints dimension overall size and auto-detect axis-aligned holes (`H1..`) and cutouts (`C1..`): ordinate positions on the views + a feature schedule (diameter/size, position from the part min corner, depth). `--no-features` disables it."
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, units)")),
     }
 }
 
