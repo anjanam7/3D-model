@@ -2,17 +2,32 @@ export interface FormaObservation {
   ok: boolean;
   elapsed_ms: number;
   text: string;
-  parts: Record<string, unknown>;
+  parts: Record<string, FormaInvariants>;
+  diff: string;
+  warnings: string[];
 }
 
 export interface FormaInvariants {
   verts: number;
+  edges: number;
+  tris: number;
+  euler: number;
   faces: number;
   watertight: boolean;
+  consistent_winding: boolean;
   non_manifold_edges: number;
   boundary_edges: number;
   genus: number;
+  degenerate_faces: number;
+  nan_verts: number;
+  components: number;
+  signed_volume: number;
   volume: number;
+  surface_area: number;
+  bbox_min: [number, number, number];
+  bbox_max: [number, number, number];
+  size: [number, number, number];
+  tags: Record<string, number>;
 }
 
 export interface EvalOptions {
