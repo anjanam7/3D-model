@@ -174,3 +174,31 @@ fn oversized_texture_headers_are_rejected_before_decoding() {
     let err = decode(&tex).unwrap_err();
     assert!(err.contains("decode budget"), "{err}");
 }
+
+#[test]
+fn paint_by_box_and_uv_copies_materials_and_survives_export() {
+    use forma_core::PaintSelect;
+    let mut m = textured_sphere();
+    let total = m.faces.len();
+    // Upper half glows; textures stay on the copied material.
+    let top = PaintSelect { bbox: Some((Vec3::new(-2.0, -2.0, 0.0), Vec3::new(2.0, 2.0, 2.0))), ..Default::default() };
+    let n = m.paint(&top, None, Some([2.0, 1.5, 0.5]));
+    assert!(n > total / 3 && n < total * 2 / 3, "painted {n} of {total}");
+    assert_eq!(m.materials.len(), 2);
+    let lit = &m.materials[1];
+    assert_eq!(lit.emissive, [2.0, 1.5, 0.5]);
+    assert!(lit.emissive_tex.is_none() && lit.base_color_tex.is_some());
+    assert!(m.faces.iter().filter(|f| f.mat_id == 1).all(|f| f.verts.iter().map(|&v| m.verts[v].z).sum::<f64>() > -1e-9));
+    // A UV rectangle recolours only faces whose mean UV is inside it; the original material is untouched.
+    let before = m.materials[0].clone();
+    let n_uv = m.paint(&PaintSelect { uv: Some(([0.0, 0.0], [0.5, 0.5])), ..Default::default() }, Some([0.1, 0.9, 0.1]), None);
+    assert!(n_uv > 0 && n_uv < total);
+    assert_eq!(m.materials[0], before);
+    assert!(m.materials.iter().any(|mt| mt.color[..3] == [0.1, 0.9, 0.1]));
+    // Nothing selected changes nothing.
+    let far = PaintSelect { bbox: Some((Vec3::new(5.0, 5.0, 5.0), Vec3::new(6.0, 6.0, 6.0))), ..Default::default() };
+    assert_eq!(m.paint(&far, Some([1.0, 0.0, 0.0]), None), 0);
+    // Painted materials export and import intact.
+    let back = read_glb_bytes(&write_glb_bytes(&m, true).unwrap()).unwrap();
+    assert!(back.materials.iter().any(|mt| mt.emissive == [2.0, 1.5, 0.5] && mt.base_color_tex.is_some()));
+}
