@@ -1,70 +1,39 @@
 # Forma
 
-> A ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D polyhedral modeling engine built for AI agents — Unix CLI, WASM library, and minimal-schema MCP server. Single static binary, zero GPU required, strict watertight solid verification, ~16.9 ms cold-start eval + export.
+> Pure-Rust headless 3D polyhedral modeling engine designed for AI agents (`v0.4.2`). Compiles to ~1.7-1.8 MB native binaries (`forma`, `forma-mcp`) and a ~0.8 MB zero-dependency npm WASM package (`forma-3d`). Strict watertight manifoldness (`WT=ok NM=0`) by default with `O(1)` copy-on-write transactional rollback and native GLB, STEP AP214, 3MF, STL, OBJ, PNG, and SVG output.
 
-## Repository Map
+## Agent Entry Points
 
-- [SKILL.md](SKILL.md): Ready-to-use Agent Skill (`name: forma`) with 5-step workflow, full syntax cheat sheet, verified recipes, and troubleshooting
-- [README.md](README.md): Overview, quickstart, npm/CLI/MCP usage, and full 12-model / 10-lab benchmarks
-- [AGENTS.md](AGENTS.md): Step-by-step integration guide for AI agents (MCP, CLI, constrained decoding, feedback loop)
-- [grammar/forma_pipe.gbnf](grammar/forma_pipe.gbnf): Formal GBNF grammar for zero-syntax-error constrained decoding (llama.cpp, vLLM, XGrammar)
-- [crates/forma-core](crates/forma-core): Pure-Rust double-precision polyhedral mesh kernel, BVH booleans, bevel, shell, subsurf, loft, thread, sweep, text3d, spatial queries, pure-Rust PNG/SVG renderer, GLB/faceted STEP/3MF/STL/OBJ exporters
-- [crates/forma-lang](crates/forma-lang): `Forma-Pipe` declarative modeling language evaluator
-- [crates/forma-cli](crates/forma-cli): `forma` CLI (`eval`, `render`, `draw`, `spec`)
-- [crates/forma-mcp](crates/forma-mcp): `forma-mcp` stdio JSON-RPC 2.0 MCP server (4 tools, 789 o200k tokens)
-- [crates/forma-server](crates/forma-server): Zero-dependency multi-threaded HTTP/1.1 headless microservice (`/health`, `/spec`, `/v1/eval`, `/v1/process`) + `Dockerfile`
-- [crates/forma-wasm](crates/forma-wasm): Zero-dependency WebAssembly core (`wasm/forma.wasm`, powers `forma-3d` on npm)
-- [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md): Independent geometric, slicer, Blender import, fuzz, and MCP verification
-- [docs/EXTENDED_BENCHMARK_REPORT.md](docs/EXTENDED_BENCHMARK_REPORT.md): Full 12-model / 10-lab cross-lab & reasoning-effort scaling study
+- [SKILL.md](SKILL.md): Drop-in agent skill with four smoke-tested Forma-Pipe recipes.
+- [AGENTS.md](AGENTS.md): Compact agent operating rules and MCP/CLI setup.
+- [grammar/forma_pipe.gbnf](grammar/forma_pipe.gbnf): Formal GBNF grammar for constrained local-LLM decoding (`forma spec --gbnf`).
 
-## Quick Commands
+## Onboarding Documentation (Diataxis)
 
-```bash
-# Build release binaries (~1.7–1.8 MB stripped native)
-cargo build --release
+- [docs/README.md](docs/README.md): Full documentation hub.
+- [docs/tutorials/first-part.md](docs/tutorials/first-part.md): Zero-install first-part tutorial (`npx forma-3d`).
+- [docs/how-to/connect-ai-agents.md](docs/how-to/connect-ai-agents.md): MCP, CLI, and GBNF integration guide.
+- [docs/how-to/embed-wasm-js.md](docs/how-to/embed-wasm-js.md): Node.js / TypeScript `forma-3d` embedding guide.
+- [docs/how-to/deploy-http-server.md](docs/how-to/deploy-http-server.md): Opt-in `forma-server` HTTP and `scratch` Docker deployment guide.
+- [docs/how-to/units-and-mesh-processing.md](docs/how-to/units-and-mesh-processing.md): Units (`mm`/`in`) and mesh import, remesh, bisect, and decimate guide.
+- [docs/reference/cli.md](docs/reference/cli.md): Native `forma` vs WASM `forma-3d` CLI flags, exit codes, and parity matrix.
+- [docs/reference/language-and-formats.md](docs/reference/language-and-formats.md): `Forma-Pipe`, `Forma-DSL`, selectors, progressive `spec_topic` domains, units, and format matrix.
+- [docs/reference/apis.md](docs/reference/apis.md): MCP JSON-RPC 2.0 tool schemas, JS/TS `forma-3d` API, and `forma-server` HTTP API & limits.
+- [docs/explanation/why-forma.md](docs/explanation/why-forma.md): Design rationale vs headless `bpy` and contributor budgets.
+- [docs/explanation/architecture.md](docs/explanation/architecture.md): 6-crate workspace, transactional kernel, and progressive MCP disclosure.
+- [docs/walkthrough/README.md](docs/walkthrough/README.md): 4-view Isodia isometric architecture walkthrough and checksums.
 
-# Print the concise language spec (~355 tokens) or formal GBNF grammar
-./target/release/forma spec
-./target/release/forma spec --gbnf
+## Contributor & Research Docs
 
-# Evaluate a Forma-Pipe script, verify watertightness, export .glb/.step/.3mf/.stl/.obj/.blend, render 4-view .png, draw .svg blueprint
-./target/release/forma eval --strict --out part.glb --render preview.png --draw blueprint.svg script.forma
+- [CONTRIBUTING.md](CONTRIBUTING.md): Hard binary, MCP token (<800), strict-mode, and opt-in crate rules.
+- [ROADMAP.md](ROADMAP.md): Project milestones and roadmap.
+- [contribute/README.md](contribute/README.md): Blueprints for opt-in addons (`forma-print`, `forma-ue`, craftsmanship, retopology).
+- [docs/EXTENDED_BENCHMARK_REPORT.md](docs/EXTENDED_BENCHMARK_REPORT.md): 12-model benchmark across 10 labs vs headless Blender 5.3.
+- [docs/VERIFICATION_REPORT.md](docs/VERIFICATION_REPORT.md): Independent automated verification report.
 
-# Run stdio MCP server (4 tools: eval, inspect, tx, export)
-./target/release/forma-mcp
-```
+## Optional: Run via CLI, MCP, or JS/TS
 
-## Forma-Pipe Language Reference (Z-up; numbers are in your model unit, default meters)
-
-- Units: `units("mm")` (`m|cm|mm|um|in|ft`, default `m`) declares the unit your numbers are in. `.3mf` (`unit=`) and `.step` (`SI_UNIT`/`CONVERSION_BASED_UNIT`) carry it; `.glb` is scaled to metres (glTF is metres); `.stl`/`.obj` have no unit field and keep model units. CLI: `forma eval --unit mm`.
-- Assignment & chaining: `name = expr | op | op` (multi-line `|` supported, math `+ - * / sqrt sin cos asin acos abs pi`, last assigned part exports).
-- Common placement kwargs on primitives: `at=(x,y,z)` or `at=[(x,y,z),...]`, `z0=Z` (rests bottom at Z), `rot=(rx,ry,rz)`.
-- Primitives:
-  - `box(sx, sy, sz, at=, z0=)`
-  - `cyl(r, h, segs=32, axis=z, at=, z0=)` (`segs=6` places vertices at `k*60deg`)
-  - `cone(r0, r1, h, segs=32, axis=z)`
-  - `pipe(r_out, r_in, h, segs=32, axis=z)`
-  - `sphere(r, segs=32)` | `torus(R, r, segs=32)`
-  - `revolve([(r,z), ...], segs=32)` (around Z, auto-closes to `r=0`)
-  - `arc_tube(center=(x,y,z), rx=, rz=, start=-90, end=90, r=0.08)` (XZ elliptical arc)
-  - `tube([(x,y,z), ...], r=0.08, closed=false)`
-  - `extrude2d([(x,y), ...], z0=0, z1=1)`
-  - `loft([(z, [(x,y), ...]), ...], segs=24)` (`segs` 8..128)
-  - `thread(r_minor, r_major, pitch, turns, segs=28)` (`segs` 12..96)
-  - `sweep([(x,y), ...], [(x,y,z), ...], closed=false)`
-  - `text3d("TEXT", size=0.5, depth=0.1)`
-- Pipeline Ops (`mesh | op(...)` or `op(mesh, ...)`):
-  - Booleans: `add(b, at=)`, `cut(b, at=)`, `intersect(b)` (batch-accelerated when `at=[...]`)
-  - Modeling: `bevel(edges, w, segs=1)` (`vertical|top_rim|bottom_rim|outer_rim|sharp|all`), `shell(t, open_top=true)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)` (`top|bottom|sides`), `subsurf(levels=1, crease=false)`, `mirror(x|y|z)`, `pattern_linear(n, step)` / `array(n, step)`, `pattern_radial(n, r=, axis=z)` / `radial(n, r=, axis=z)`
-  - Placement: `move(x,y,z)`, `rot(rx,ry,rz)`, `scale(sx,sy,sz)`, `align(x|y|z, min|center|max, val)`, `on(base, gap=0)`, `align_z0(z)`
-  - Materials: `mat(name, color=(r,g,b), metallic=0.1, roughness=0.5, faces=)`, `color(r,g,b)`
-- Spatial Queries (emitted in compact observation output):
-  - `clearance(part_a, part_b)` — exact 3D minimum surface distance & collision check
-  - `section(part, z)` — exact 2D cross-section loop count, area, perimeter, XY bounds
-
-## MCP Tools (`forma-mcp`, 789 o200k tokens total)
-
-1. `eval({ code, strict? })` — Run transactional Forma-Pipe code (auto-rollback on error); returns compact ~100-token diff (`V`, `F`, `WT`, `NM`, `B`, `g` genus, `vol`, `bbox`, `size`, tags, query results).
-2. `inspect({})` — Return current scene summary without mutating state.
-3. `tx({ action: "checkpoint"|"rollback"|"undo"|"reset", tag? })` — Instant O(1) copy-on-write state control.
-4. `export({ path, part?, size? })` — Export to `.glb` (PBR + UVs), `.step`, `.3mf`, `.stl`, `.obj`, or render a 4-view `.png` preview.
+- CLI (zero install): `npx -y forma-3d eval --strict --out out.glb --render out.png script.forma`
+- MCP (zero install): `npx -y -p forma-3d forma-3d-mcp` (4 tools: `eval`, `inspect`, `tx`, `export`; 789 o200k tokens)
+- Native build: `cargo build --release` (core `forma` + `forma-mcp`); `cargo build --release -p forma-server` (opt-in HTTP server)
+- JS/TS API: `npm install forma-3d` (`evalPipe`, `exportMesh`, `renderPng`, `drawSvg`, `loadForma`, `getSpec`, `getSpecTopic`)
