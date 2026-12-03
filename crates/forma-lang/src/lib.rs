@@ -107,8 +107,9 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0 (UV seams kept)\n\
-             - `textures(max=1024, format=webp|png, q=85)` — downscale/re-encode embedded textures\n\
+             - `textures(max=1024, format=webp|png|jpeg, q=85)` — downscale/re-encode embedded textures\n\
              - `paint(color=(r,g,b), emissive=(r,g,b), strength=1, box=[(x0,y0,z0),(x1,y1,z1)], uv=[(u0,v0),(u1,v1)], faces=tag)` — recolour/light faces whose centroid is in the box and/or mean UV in the rect (glTF v down)\n\
+             - `lit(metallic=0, roughness=0.9)` — unlit-looking imports (emissive texture, no base texture) become lit PBR: texture to base colour, emission off\n\
              - textured imports keep UVs+materials through `add`/`cut`/`intersect`; tool faces (caps) take `cap=\"nearest\"|\"auto\"|(r,g,b)` or `cap_at=(x,y,z)` (atlas colour there); an axis-aligned `box` cut/intersect is exact\n\
              - `mirror(x, keep=\"neg\"|\"pos\")` — keep one half and mirror it onto the other, welded at the plane (UVs kept)"
         ),

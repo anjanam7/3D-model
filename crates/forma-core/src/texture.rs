@@ -177,7 +177,20 @@ pub fn encode(img: &Rgba, mime: &str, quality: f32) -> Result<Vec<u8>, String> {
             }
         }
         "image/png" => Ok(encode_png(img)),
-        other => Err(format!("cannot encode texture as '{other}' (use webp or png)")),
+        "image/jpeg" => {
+            if !opaque {
+                return Err("JPEG has no alpha channel and this texture is transparent (use png or webp)".into());
+            }
+            let rgb: Vec<u8> = img.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            let (w, h) = (u16::try_from(img.w), u16::try_from(img.h));
+            let (Ok(w), Ok(h)) = (w, h) else { return Err(format!("JPEG is limited to 65535 px per side, texture is {}x{}", img.w, img.h)) };
+            let mut out = Vec::new();
+            jpeg_encoder::Encoder::new(&mut out, quality.clamp(1.0, 100.0) as u8)
+                .encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb)
+                .map_err(|e| format!("JPEG encode: {e}"))?;
+            Ok(out)
+        }
+        other => Err(format!("cannot encode texture as '{other}' (use webp, png or jpeg)")),
     }
 }
 
@@ -200,14 +213,15 @@ pub fn encode(_img: &Rgba, _mime: &str, _quality: f32) -> Result<Vec<u8>, String
 }
 
 /// Resize every texture on `mesh` whose longer side exceeds `max` (shared images are processed once).
-/// `format` forces re-encoding to `webp`/`png`; `None` keeps each image's format (JPEG becomes WebP).
+/// `format` forces re-encoding to `webp`/`png`/`jpeg`; `None` keeps each image's format (JPEG becomes WebP).
 /// Returns how many images were re-encoded.
 pub fn resize_mesh_textures(mesh: &mut PolyMesh, max: u32, format: Option<&str>, quality: f32) -> Result<usize, String> {
     let target_mime = match format {
         None => None,
         Some("webp") => Some("image/webp"),
         Some("png") => Some("image/png"),
-        Some(other) => return Err(format!("unknown texture format '{other}' (webp|png)")),
+        Some("jpeg" | "jpg") => Some("image/jpeg"),
+        Some(other) => return Err(format!("unknown texture format '{other}' (webp|png|jpeg)")),
     };
     let mut done: HashMap<usize, Option<Texture>> = HashMap::new();
     let mut changed = 0usize;

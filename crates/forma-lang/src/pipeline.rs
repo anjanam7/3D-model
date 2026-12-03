@@ -432,6 +432,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "smooth" => &["angle", "weighted"],
         "textures" | "tex" => &["max", "format", "quality", "q"],
         "paint" => &["color", "emissive", "strength", "box", "uv", "faces", "tag"],
+        "lit" => &["metallic", "roughness"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
         "unwrap" | "uv" => &["angle", "margin"],
@@ -816,7 +817,7 @@ impl<'a> Parser<'a> {
             | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate" | "rot"
             | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
-            | "mat" | "material" | "color" | "paint"
+            | "mat" | "material" | "color" | "paint" | "lit"
             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "remesh" | "bisect" => {
                 if pos.is_empty() {
@@ -1436,6 +1437,14 @@ impl<'a> Parser<'a> {
                 let n = mesh.paint(&forma_core::PaintSelect { bbox, uv, tag }, color, emissive);
                 if n == 0 {
                     return Err(format!("{ctx}: the selection matched no faces"));
+                }
+                Ok(mesh)
+            }
+            "lit" => {
+                let metallic = kw.get("metallic").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0).clamp(0.0, 1.0) as f32;
+                let roughness = kw.get("roughness").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.9).clamp(0.0, 1.0) as f32;
+                if mesh.make_lit(metallic, roughness) == 0 {
+                    return Err(format!("{ctx}: no material has an emissive texture without a base-colour texture (nothing to light)"));
                 }
                 Ok(mesh)
             }

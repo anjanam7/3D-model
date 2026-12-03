@@ -304,6 +304,26 @@ impl PolyMesh {
     /// Recolour and/or light up the faces chosen by `sel`. Each affected material is copied, keeping
     /// its textures (a recolour sets the base-colour factor, which tints a texture), and `emissive`
     /// becomes a uniform glow on the copy. Returns how many faces changed.
+    /// Turn unlit-looking materials (an emissive texture over no base-colour texture, as image-to-3D
+    /// tools such as Rodin export) into lit PBR ones: the emissive texture becomes the base-colour
+    /// texture over a white factor, emission is cleared, and metallic/roughness are set.
+    /// Returns how many materials changed; others are left as they are.
+    pub fn make_lit(&mut self, metallic: f32, roughness: f32) -> usize {
+        let mut n = 0;
+        for m in &mut self.materials {
+            if m.base_color_tex.is_some() || m.emissive_tex.is_none() {
+                continue;
+            }
+            m.base_color_tex = m.emissive_tex.take();
+            m.color = [1.0, 1.0, 1.0, m.color[3]];
+            m.emissive = [0.0; 3];
+            m.metallic = metallic;
+            m.roughness = roughness;
+            n += 1;
+        }
+        n
+    }
+
     pub fn paint(&mut self, sel: &PaintSelect, color: Option<[f32; 3]>, emissive: Option<[f32; 3]>) -> usize {
         if self.materials.is_empty() {
             self.materials.push(Material::default());

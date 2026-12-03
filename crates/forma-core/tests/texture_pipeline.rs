@@ -202,3 +202,40 @@ fn paint_by_box_and_uv_copies_materials_and_survives_export() {
     let back = read_glb_bytes(&write_glb_bytes(&m, true).unwrap()).unwrap();
     assert!(back.materials.iter().any(|mt| mt.emissive == [2.0, 1.5, 0.5] && mt.base_color_tex.is_some()));
 }
+
+#[test]
+fn make_lit_moves_an_unlit_emissive_texture_to_base_colour() {
+    let mut m = forma_core::primitives::make_sphere(1.0, 16, 8, 1);
+    forma_core::uv::unwrap_lscm(&mut m, 45.0, 0.01).unwrap();
+    let tex = Texture { name: "atlas".into(), mime: "image/png".into(), data: Arc::new(encode(&checker(16), "image/png", 90.0).unwrap()) };
+    m.assign_material(Material { name: "shaded".into(), color: [0.0, 0.0, 0.0, 1.0], emissive: [1.0, 1.0, 1.0], emissive_tex: Some(tex), ..Default::default() }, None);
+    assert_eq!(m.make_lit(0.0, 0.9), 1);
+    let mat = &m.materials[0];
+    assert!(mat.base_color_tex.as_ref().is_some_and(|t| t.name == "atlas") && mat.emissive_tex.is_none());
+    assert_eq!((mat.color, mat.emissive, mat.metallic, mat.roughness), ([1.0, 1.0, 1.0, 1.0], [0.0; 3], 0.0, 0.9));
+    assert_eq!(m.make_lit(0.0, 0.9), 0, "already lit materials are left alone");
+    // Survives export: base-colour texture, no emissive texture.
+    let back = read_glb_bytes(&write_glb_bytes(&m, true).unwrap()).unwrap();
+    assert!(back.materials.iter().all(|x| x.base_color_tex.is_some() && x.emissive_tex.is_none()));
+}
+
+#[test]
+fn jpeg_textures_round_trip_and_refuse_transparency() {
+    let mut m = textured_sphere();
+    resize_mesh_textures(&mut m, 32, Some("jpeg"), 85.0).unwrap();
+    let mat = &m.materials[0];
+    assert!(mat.base_color_tex.as_ref().is_some_and(|t| t.mime == "image/jpeg"));
+    let img = decode(mat.base_color_tex.as_ref().unwrap()).unwrap();
+    assert_eq!((img.w, img.h), (32, 32));
+    // Mean colour survives lossy coding of the checker.
+    let mean = |px: &[u8], k: usize| px.chunks_exact(4).map(|p| p[k] as f64).sum::<f64>() / (px.len() / 4) as f64;
+    let src = checker(32);
+    for k in 0..3 {
+        assert!((mean(&img.px, k) - mean(&src.px, k)).abs() < 6.0);
+    }
+    let back = read_glb_bytes(&write_glb_bytes(&m, true).unwrap()).unwrap();
+    assert!(back.materials[0].base_color_tex.as_ref().is_some_and(|t| t.mime == "image/jpeg"));
+    let mut clear = checker(8);
+    clear.px[3] = 0;
+    assert!(encode(&clear, "image/jpeg", 85.0).unwrap_err().contains("transparent"));
+}

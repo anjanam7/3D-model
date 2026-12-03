@@ -548,7 +548,16 @@ fn main() {
                 export_scene = true;
                 i += 1;
             }
+            arg if arg.starts_with('-') && arg != "-" => {
+                let hint = if arg.contains(char::is_whitespace) { " (several flags joined into one argument? check your shell quoting)" } else { "" };
+                eprintln!("ERR: unknown or malformed flag '{arg}'{hint}; see forma --help");
+                process::exit(2);
+            }
             arg => {
+                if let Some(prev) = &in_file {
+                    eprintln!("ERR: more than one input file ('{prev}' and '{arg}')");
+                    process::exit(2);
+                }
                 in_file = Some(arg.to_string());
                 i += 1;
             }

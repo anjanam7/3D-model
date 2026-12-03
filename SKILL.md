@@ -135,7 +135,8 @@ mug = body | add(handle)
 `load("asset.glb")` keeps per-corner UVs, base-colour and emissive textures, materials, and for rigged files the skin, joints and TRS animation clips (LINEAR/STEP/CUBICSPLINE). These survive `move`/`rot`/`scale`/`align`, `decimate` (UV seams and joint influences kept) and `.glb` export.
 
 - **Trim, cap, mirror:** `add`/`cut`/`intersect` keep UVs and materials. Faces the tool adds (caps) take `cap="nearest"` (colour of the cut face beside them), `cap=(r,g,b)` (flat, linear), `cap_at=(x,y,z)` (atlas colour there) or the tool's own material (default). A single axis-aligned `box` cut/intersect is exact and fast — prefer it on scanned/AI meshes. `mirror(x, keep="neg"|"pos")` keeps one half and welds its mirror image.
-- **Recolour / light:** `paint(color=, emissive=, strength=, box=[(..),(..)], uv=[(u0,v0),(u1,v1)], faces=tag)`; `textures(max=1024, format="webp")` shrinks embedded textures.
+- **Recolour / light:** `paint(color=, emissive=, strength=, box=[(..),(..)], uv=[(u0,v0),(u1,v1)], faces=tag)`; `textures(max=1024, format="webp"|"jpeg"|"png")` shrinks embedded textures (JPEG needs no glTF extension; opaque textures only).
+- **Unlit imports:** image-to-3D meshes that put their texture on `emissive` over black look flat; `lit()` (or `lit(metallic=0, roughness=0.9)`) moves it to base colour so it takes scene lighting.
 - **Review renders (CLI):** any camera flag turns `--render x.png` into one camera: `--camera ortho|persp --yaw 45 --pitch 55 --size 720 --ortho-scale S --target x,y,z --ground r,g,b --sun x,y,z|camera-left --ss 1..4`. `--turntable spin.mp4 --frames 120` orbits; `--clip-list` lists clips; `--anim walk.mp4 --clip Walk --loops 4 --in-place` plays one (`--clip Walk --time 0.5` for a still).
 
 ### Tileable Wall Segment From a Scanned Mesh
