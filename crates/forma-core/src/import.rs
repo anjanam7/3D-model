@@ -273,7 +273,11 @@ fn accessor_slice<'a>(
     let off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
         + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(elem_size as u64) as usize;
-    if stride < elem_size || (count > 0 && off + (count - 1) * stride + elem_size > bin.len()) {
+    let end = count
+        .checked_sub(1)
+        .map(|last| last.checked_mul(stride).and_then(|x| x.checked_add(off)).and_then(|x| x.checked_add(elem_size)))
+        .unwrap_or(Some(off));
+    if stride < elem_size || end.map_or(true, |e| e > bin.len()) {
         return Err("GLB accessor slice out of bounds".into());
     }
     Ok((&bin[off.min(bin.len())..], stride, count))
@@ -317,6 +321,8 @@ fn read_texture(
     buffer_views: &[Value],
     bin: &[u8],
     cache: &mut HashMap<usize, Texture>,
+    view_cache: &mut HashMap<usize, Arc<Vec<u8>>>,
+    budget: &mut usize,
 ) -> Option<Texture> {
     let ti = tex_info?.get("index")?.as_u64()? as usize;
     let tex = gltf.get("textures")?.as_array()?.get(ti)?;
@@ -330,17 +336,28 @@ fn read_texture(
         return Some(t.clone());
     }
     let img = gltf.get("images")?.as_array()?.get(src)?;
-    let bv = buffer_views.get(img.get("bufferView")?.as_u64()? as usize)?;
+    let bv_i = img.get("bufferView")?.as_u64()? as usize;
+    let bv = buffer_views.get(bv_i)?;
     let off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let len = bv.get("byteLength")?.as_u64()? as usize;
     let bytes = bin.get(off..off.checked_add(len)?)?;
+    // One shared buffer per bufferView, and a cap on distinct image bytes per import.
+    let data = match view_cache.get(&bv_i) {
+        Some(d) => Arc::clone(d),
+        None => {
+            *budget = budget.checked_sub(bytes.len())?;
+            let d = Arc::new(bytes.to_vec());
+            view_cache.insert(bv_i, Arc::clone(&d));
+            d
+        }
+    };
     let mime = img
         .get("mimeType")
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| sniff_image_mime(bytes).to_string());
     let name = img.get("name").and_then(|v| v.as_str()).unwrap_or("texture").to_string();
-    let t = Texture { name, mime, data: Arc::new(bytes.to_vec()) };
+    let t = Texture { name, mime, data };
     cache.insert(src, t.clone());
     Some(t)
 }
@@ -496,6 +513,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
     let mut mat_map: HashMap<usize, u16> = HashMap::new();
     let mut tex_cache: HashMap<usize, Texture> = HashMap::new();
+    let mut view_cache: HashMap<usize, Arc<Vec<u8>>> = HashMap::new();
+    let mut tex_budget: usize = MAX_IMPORT_BYTES;
     let mut any_normals = false;
 
     for (mesh_idx, world_m) in mesh_instances {
@@ -518,7 +537,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
             let pos_off = pos_bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
                 + pos_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let pos_stride = pos_bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(12) as usize;
-            if pos_stride < 12 || pos_count == 0 || pos_off + (pos_count - 1) * pos_stride + 12 > bin.len() {
+            let pos_end = (pos_count.max(1) - 1).checked_mul(pos_stride).and_then(|x| x.checked_add(pos_off)).and_then(|x| x.checked_add(12));
+            if pos_stride < 12 || pos_count == 0 || pos_end.map_or(true, |e| e > bin.len()) {
                 return Err("GLB POSITION buffer slice out of bounds".into());
             }
 
@@ -595,8 +615,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                             a[2].as_f64().unwrap_or(0.0) as f32,
                         ])
                         .unwrap_or([0.0; 3]);
-                    let base_color_tex = read_texture(pbr.and_then(|p| p.get("baseColorTexture")), &gltf, buffer_views, bin, &mut tex_cache);
-                    let emissive_tex = read_texture(mval.get("emissiveTexture"), &gltf, buffer_views, bin, &mut tex_cache);
+                    let base_color_tex = read_texture(pbr.and_then(|p| p.get("baseColorTexture")), &gltf, buffer_views, bin, &mut tex_cache, &mut view_cache, &mut tex_budget);
+                    let emissive_tex = read_texture(mval.get("emissiveTexture"), &gltf, buffer_views, bin, &mut tex_cache, &mut view_cache, &mut tex_budget);
                     let slot = out.materials.len() as u16;
                     out.materials.push(Material { name, color: col, metallic, roughness, emissive, base_color_tex, emissive_tex });
                     mat_map.insert(mi, slot);
@@ -618,7 +638,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                     5125 => 4usize,
                     other => return Err(format!("GLB unsupported index componentType {other}")),
                 };
-                if ioff + count * elem_sz > bin.len() {
+                if count.checked_mul(elem_sz).and_then(|x| x.checked_add(ioff)).map_or(true, |e| e > bin.len()) {
                     return Err("GLB indices buffer out of bounds".into());
                 }
                 let mut v = Vec::with_capacity(count);

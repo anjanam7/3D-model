@@ -40,6 +40,17 @@ impl Rgba {
     }
 }
 
+/// Largest decoded texture accepted (RGBA8 bytes), checked from the header before allocating.
+pub const MAX_DECODED_BYTES: u64 = 64 * 1024 * 1024;
+
+#[cfg(feature = "textures")]
+fn check_dims(w: u64, h: u64) -> Result<(), String> {
+    match w.checked_mul(h).and_then(|n| n.checked_mul(4)) {
+        Some(n) if n > 0 && n <= MAX_DECODED_BYTES => Ok(()),
+        _ => Err(format!("texture {w}x{h} exceeds the {} MB decode budget", MAX_DECODED_BYTES >> 20)),
+    }
+}
+
 /// Decode a texture's encoded bytes to RGBA8.
 #[cfg(feature = "textures")]
 pub fn decode(tex: &Texture) -> Result<Rgba, String> {
@@ -54,6 +65,7 @@ fn decode_bytes(bytes: &[u8], mime: &str) -> Result<Rgba, String> {
             let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
             dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
             let mut reader = dec.read_info().map_err(|e| format!("PNG decode: {e}"))?;
+            check_dims(reader.info().width as u64, reader.info().height as u64)?;
             let mut buf = vec![0u8; reader.output_buffer_size().ok_or("PNG too large")?];
             let info = reader.next_frame(&mut buf).map_err(|e| format!("PNG decode: {e}"))?;
             let n = (info.width * info.height) as usize;
@@ -70,6 +82,9 @@ fn decode_bytes(bytes: &[u8], mime: &str) -> Result<Rgba, String> {
             use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
             let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
             let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+            dec.decode_headers().map_err(|e| format!("JPEG decode: {e:?}"))?;
+            let (hw, hh) = dec.dimensions().ok_or("JPEG decode: missing dimensions")?;
+            check_dims(hw as u64, hh as u64)?;
             let px = dec.decode().map_err(|e| format!("JPEG decode: {e:?}"))?;
             let (w, h) = dec.dimensions().ok_or("JPEG decode: missing dimensions")?;
             Ok(Rgba { w: w as u32, h: h as u32, px })
@@ -77,6 +92,7 @@ fn decode_bytes(bytes: &[u8], mime: &str) -> Result<Rgba, String> {
         "image/webp" => {
             let mut dec = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| format!("WebP decode: {e}"))?;
             let (w, h) = dec.dimensions();
+            check_dims(w as u64, h as u64)?;
             let alpha = dec.has_alpha();
             let mut buf = vec![0u8; dec.output_buffer_size().ok_or("WebP too large")?];
             dec.read_image(&mut buf).map_err(|e| format!("WebP decode: {e}"))?;

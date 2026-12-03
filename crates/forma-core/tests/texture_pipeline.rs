@@ -103,3 +103,74 @@ fn resize_downscales_shared_textures_once() {
     assert_eq!(resize_mesh_textures(&mut m, 1024, Some("webp"), 85.0).unwrap(), 1);
     assert_eq!(m.materials[0].base_color_tex.as_ref().unwrap().mime, "image/webp");
 }
+
+/// Build a GLB from a JSON string and a BIN payload.
+fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
+    let mut j = json.as_bytes().to_vec();
+    while j.len() % 4 != 0 {
+        j.push(b' ');
+    }
+    let mut b = bin.to_vec();
+    while b.len() % 4 != 0 {
+        b.push(0);
+    }
+    let total = 12 + 8 + j.len() + 8 + b.len();
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x46546C67u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(j.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    out.extend_from_slice(&j);
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+    out.extend_from_slice(&b);
+    out
+}
+
+#[test]
+fn hostile_accessor_counts_are_rejected_without_allocating() {
+    let tri: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+    let mut bin = tri.clone();
+    bin.extend_from_slice(&[0u8; 24]); // room for 3 UVs
+    for (pos_count, uv_count) in [(u64::MAX / 2, 3u64), (3, u64::MAX / 2), (3, 1u64 << 61)] {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}}}}]}}],
+            "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":24}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":{pos_count},"type":"VEC3"}},{{"bufferView":1,"componentType":5126,"count":{uv_count},"type":"VEC2"}}],
+            "buffers":[{{"byteLength":60}}]}}"#
+        );
+        assert!(read_glb_bytes(&glb(&json, &bin)).is_err(), "counts {pos_count}/{uv_count} must be rejected");
+    }
+}
+
+#[test]
+fn oversized_texture_headers_are_rejected_before_decoding() {
+    // A valid PNG header (IHDR) claiming 100000x100000 RGBA pixels, with no image data.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&100_000u32.to_be_bytes());
+    ihdr.extend_from_slice(&100_000u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let crc = |chunk: &[u8]| {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in chunk {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    };
+    // IHDR, then an empty IDAT so the header parse completes.
+    for (tag, data) in [(&b"IHDR"[..], &ihdr[..]), (&b"IDAT"[..], &[][..])] {
+        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut chunk = tag.to_vec();
+        chunk.extend_from_slice(data);
+        png.extend_from_slice(&chunk);
+        png.extend_from_slice(&crc(&chunk).to_be_bytes());
+    }
+    let tex = Texture { name: "bomb".into(), mime: "image/png".into(), data: Arc::new(png) };
+    let err = decode(&tex).unwrap_err();
+    assert!(err.contains("decode budget"), "{err}");
+}
