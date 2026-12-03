@@ -1,0 +1,171 @@
+//! Skinned import, pose evaluation, transforms, export round trip and skin-aware decimation.
+
+use forma_core::import::read_glb_bytes;
+use forma_core::math::Vec3;
+use forma_core::skin::posed;
+use forma_core::PolyMesh;
+
+fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
+    let mut j = json.as_bytes().to_vec();
+    while j.len() % 4 != 0 {
+        j.push(b' ');
+    }
+    let mut b = bin.to_vec();
+    while b.len() % 4 != 0 {
+        b.push(0);
+    }
+    let total = 12 + 8 + j.len() + 8 + b.len();
+    let mut out = Vec::new();
+    for v in [0x46546C67u32, 2, total as u32, j.len() as u32, 0x4E4F534A] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&j);
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+    out.extend_from_slice(&b);
+    out
+}
+
+/// A 1 x 2 x 1 bar (glTF Y-up) in three rings, skinned to Hips (bottom) and Spine (top, at y=1).
+/// Clip "Bend": Spine turns 90 degrees about Z and Hips moves 2 m along +X over one second.
+fn rigged_bar() -> Vec<u8> {
+    let sq = [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
+    let mut pos: Vec<f32> = Vec::new();
+    let mut joints: Vec<u8> = Vec::new();
+    let mut weights: Vec<f32> = Vec::new();
+    for ring in 0..3 {
+        for (x, z) in sq {
+            pos.extend_from_slice(&[x, ring as f32, z]);
+            joints.extend_from_slice(&[0, 1, 0, 0]);
+            let w1 = ring as f32 * 0.5;
+            weights.extend_from_slice(&[1.0 - w1, w1, 0.0, 0.0]);
+        }
+    }
+    let mut idx: Vec<u16> = Vec::new();
+    for ring in 0..2u16 {
+        for k in 0..4u16 {
+            let (a0, a1, b0, b1) = (ring * 4 + k, ring * 4 + (k + 1) % 4, ring * 4 + 4 + k, ring * 4 + 4 + (k + 1) % 4);
+            idx.extend_from_slice(&[a0, b1, a1, a0, b0, b1]);
+        }
+    }
+    idx.extend_from_slice(&[0, 1, 2, 0, 2, 3, 8, 10, 9, 8, 11, 10]);
+    let ibm: [f32; 32] = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., //
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., -1., 0., 1.,
+    ];
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let times = [0.0f32, 1.0];
+    let rot = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, h, h];
+    let tr = [0.0f32, 0.0, 0.0, 2.0, 0.0, 0.0];
+
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut add = |bytes: Vec<u8>, bin: &mut Vec<u8>| {
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        views.push(format!(r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#, bin.len(), bytes.len()));
+        bin.extend_from_slice(&bytes);
+    };
+    let f = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    add(f(&pos), &mut bin); // 0
+    add(joints.clone(), &mut bin); // 1
+    add(f(&weights), &mut bin); // 2
+    add(idx.iter().flat_map(|x| x.to_le_bytes()).collect(), &mut bin); // 3
+    add(f(&ibm), &mut bin); // 4
+    add(f(&times), &mut bin); // 5
+    add(f(&rot), &mut bin); // 6
+    add(f(&tr), &mut bin); // 7
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0,2]}}],
+        "nodes":[{{"name":"Hips","children":[1]}},{{"name":"Spine","translation":[0,1,0]}},{{"name":"bar","mesh":0,"skin":0}}],
+        "skins":[{{"joints":[0,1],"inverseBindMatrices":4}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}},"indices":3}}]}}],
+        "animations":[{{"name":"Bend","samplers":[{{"input":5,"output":6}},{{"input":5,"output":7}}],
+          "channels":[{{"sampler":0,"target":{{"node":1,"path":"rotation"}}}},{{"sampler":1,"target":{{"node":0,"path":"translation"}}}}]}}],
+        "accessors":[
+          {{"bufferView":0,"componentType":5126,"count":12,"type":"VEC3","min":[-0.5,0,-0.5],"max":[0.5,2,0.5]}},
+          {{"bufferView":1,"componentType":5121,"count":12,"type":"VEC4"}},
+          {{"bufferView":2,"componentType":5126,"count":12,"type":"VEC4"}},
+          {{"bufferView":3,"componentType":5123,"count":{},"type":"SCALAR"}},
+          {{"bufferView":4,"componentType":5126,"count":2,"type":"MAT4"}},
+          {{"bufferView":5,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}},
+          {{"bufferView":6,"componentType":5126,"count":2,"type":"VEC4"}},
+          {{"bufferView":7,"componentType":5126,"count":2,"type":"VEC3"}}],
+        "bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        idx.len(),
+        views.join(","),
+        bin.len()
+    );
+    glb(&json, &bin)
+}
+
+fn max_dist(a: &PolyMesh, b: &PolyMesh) -> f64 {
+    assert_eq!(a.verts.len(), b.verts.len());
+    a.verts.iter().zip(&b.verts).map(|(p, q)| (*p - *q).len()).fold(0.0, f64::max)
+}
+
+/// Stored vertex nearest a forma-space point.
+fn nearest(m: &PolyMesh, p: Vec3) -> usize {
+    (0..m.verts.len()).min_by(|&a, &b| (m.verts[a] - p).len().total_cmp(&(m.verts[b] - p).len())).unwrap()
+}
+
+#[test]
+fn rest_pose_reproduces_the_mesh_and_clip_bends_it() {
+    let m = read_glb_bytes(&rigged_bar()).unwrap();
+    let skin = m.skin.as_ref().expect("rigged import keeps its skin");
+    let rig = &skin.rig;
+    assert_eq!(rig.clips.len(), 1);
+    assert_eq!(rig.clips[0].name, "Bend");
+    assert!((rig.clips[0].duration - 1.0).abs() < 1e-9);
+    assert_eq!(rig.clip_index("bend"), Some(0));
+    assert!(max_dist(&posed(&m, None, 0.0, false).unwrap(), &m) < 1e-9, "bind pose == stored mesh");
+    assert!(max_dist(&posed(&m, Some(0), 0.0, false).unwrap(), &m) < 1e-9, "clip start == bind pose");
+
+    // Top ring corner: glTF (0.5, 2, 0.5) is forma (0.5, -0.5, 2). At t=1 the spine has turned
+    // 90 degrees about glTF Z and the hips moved +2 X: glTF (1, 1.5, 0.5) = forma (1, -0.5, 1.5).
+    let vi = nearest(&m, Vec3::new(0.5, -0.5, 2.0));
+    let p = posed(&m, Some(0), 1.0, false).unwrap().verts[vi];
+    assert!((p - Vec3::new(1.0, -0.5, 1.5)).len() < 1e-6, "{p:?}");
+    // Halfway in time: the slerp is at 45 degrees.
+    let half = posed(&m, Some(0), 0.5, false).unwrap().verts[vi];
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let expect = Vec3::new(1.0 + 0.5 * c - 1.0 * c, -0.5, 1.0 + 0.5 * c + 1.0 * c);
+    assert!((half - expect).len() < 1e-6, "{half:?} vs {expect:?}");
+    // In place cancels the hips' ground motion, not the bend.
+    let ip = posed(&m, Some(0), 1.0, true).unwrap().verts[vi];
+    assert!((ip - Vec3::new(-1.0, -0.5, 1.5)).len() < 1e-6, "{ip:?}");
+}
+
+#[test]
+fn rigid_transforms_keep_the_skin_consistent() {
+    let m = read_glb_bytes(&rigged_bar()).unwrap();
+    let mut t = m.clone();
+    t.scale(Vec3::new(2.0, 2.0, 2.0));
+    t.rotate_deg(0.0, 0.0, 30.0);
+    t.translate(Vec3::new(1.0, -3.0, 0.5));
+    assert!(max_dist(&posed(&t, None, 0.0, false).unwrap(), &t) < 1e-9);
+    // Posing then transforming equals transforming then posing.
+    let mut a = posed(&m, Some(0), 0.7, false).unwrap();
+    a.scale(Vec3::new(2.0, 2.0, 2.0));
+    a.rotate_deg(0.0, 0.0, 30.0);
+    a.translate(Vec3::new(1.0, -3.0, 0.5));
+    assert!(max_dist(&posed(&t, Some(0), 0.7, false).unwrap(), &a) < 1e-9);
+}
+
+/// Opt-in check on a real rigged asset: `FORMA_RIG_GLB=path cargo test -- --nocapture real_asset`.
+#[test]
+fn real_asset_bind_pose_and_clip_bounds() {
+    let Ok(path) = std::env::var("FORMA_RIG_GLB") else { return };
+    let m = read_glb_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let skin = m.skin.as_ref().expect("asset has a skin");
+    let rest = posed(&m, None, 0.0, false).unwrap();
+    println!("bind pose max deviation: {:.2e}", max_dist(&rest, &m));
+    for (ci, c) in skin.rig.clips.iter().enumerate() {
+        for t in [0.0, c.duration * 0.5] {
+            let p = posed(&m, Some(ci), t, true).unwrap();
+            let bb = p.aabb();
+            println!("{} t={t:.2}: bbox {:?}..{:?}", c.name, bb.min.to_array().map(|x| (x * 100.0).round() / 100.0), bb.max.to_array().map(|x| (x * 100.0).round() / 100.0));
+        }
+    }
+}

@@ -125,6 +125,9 @@ pub struct PolyMesh {
     #[serde(default)]
     pub weighted_normals: bool,
     next_lineage: LineageId,
+    /// Skeleton binding for rigged imports (joints, weights and animation clips).
+    #[serde(skip)]
+    pub skin: Option<crate::skin::Skin>,
 }
 
 impl Default for PolyMesh {
@@ -142,6 +145,7 @@ impl PolyMesh {
             smooth_angle_deg: None,
             weighted_normals: false,
             next_lineage: 1,
+            skin: None,
         }
     }
 
@@ -559,6 +563,9 @@ impl PolyMesh {
         for v in &mut self.verts {
             *v = *v + delta;
         }
+        if let Some(s) = &mut self.skin {
+            s.transform(&crate::skin::affine_of(|p| p + delta));
+        }
     }
 
     pub fn scale(&mut self, s: Vec3) {
@@ -566,6 +573,9 @@ impl PolyMesh {
             v.x *= s.x;
             v.y *= s.y;
             v.z *= s.z;
+        }
+        if let Some(sk) = &mut self.skin {
+            sk.transform(&crate::skin::affine_of(|p| Vec3::new(p.x * s.x, p.y * s.y, p.z * s.z)));
         }
         // Flip winding if odd number of negative scale axes
         if s.x * s.y * s.z < 0.0 {
@@ -576,6 +586,9 @@ impl PolyMesh {
     pub fn rotate_deg(&mut self, rx: f64, ry: f64, rz: f64) {
         for v in &mut self.verts {
             *v = v.rotate_euler_xyz_deg(rx, ry, rz);
+        }
+        if let Some(s) = &mut self.skin {
+            s.transform(&crate::skin::affine_of(|p| p.rotate_euler_xyz_deg(rx, ry, rz)));
         }
     }
 

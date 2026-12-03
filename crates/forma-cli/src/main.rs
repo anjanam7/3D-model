@@ -25,6 +25,13 @@ fn print_help() {
            --sky r,g,b  --sky-strength 0.9  --ground r,g,b  --ground-z Z  --no-shadows  --ss 2  --exposure 0\n\
            --parts a,b,c (render these parts together; default: the exported part)\n\
            --turntable out.mp4|frames_dir  --frames 120  --fps 30 (360 deg orbit; camera and sun turn together)\n\
+           \n\
+         RIGGED PARTS (skinned / animated glTF):\n\
+           --clip-list  print each rigged part's clips and durations\n\
+           --clip NAME  play this clip (exact or case-insensitive substring; default the first clip)\n\
+           --time T     pose a --render still at T seconds into the clip\n\
+           --anim out.mp4|frames_dir  --loops 1  --fps 30  render the clip in place with fixed framing\n\
+           --in-place   cancel the hips' ground motion (root motion) during playback\n\
            forma draw --out blueprint.svg [file|-]\n\
            forma spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]\n\
            forma --help\n\
@@ -55,7 +62,101 @@ fn parse_rgb(flag: &str, val: &str) -> [f64; 3] {
     [v.x, v.y, v.z]
 }
 
-/// Single-camera render and/or 360 degree turntable of the chosen parts.
+/// Animation playback options for `render_views`.
+#[derive(Default)]
+struct AnimOpts {
+    clip: Option<String>,
+    time: Option<f64>,
+    out: Option<PathBuf>,
+    loops: usize,
+    in_place: bool,
+}
+
+/// Streams rendered frames to ffmpeg (H.264) or, for a directory or without ffmpeg, to PNG files.
+struct FrameSink {
+    ffmpeg: Option<std::process::Child>,
+    dir: PathBuf,
+    n: usize,
+}
+
+impl FrameSink {
+    fn is_video(out: &std::path::Path) -> bool {
+        matches!(out.extension().and_then(|e| e.to_str()), Some("mp4" | "mov" | "mkv" | "webm"))
+    }
+
+    fn open(out: &std::path::Path, w: u32, h: u32, fps: u32) -> Result<Self, String> {
+        let mut dir = out.to_path_buf();
+        let ffmpeg = if Self::is_video(out) {
+            let bin = std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".into());
+            Command::new(&bin)
+                .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"])
+                .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart"])
+                .arg(out)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| {
+                    dir = out.with_extension("frames");
+                    eprintln!("WARN: cannot start {bin} ({e}); writing PNG frames to {} instead", dir.display());
+                })
+                .ok()
+        } else {
+            None
+        };
+        if ffmpeg.is_none() {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        }
+        Ok(Self { ffmpeg, dir, n: 0 })
+    }
+
+    fn push(&mut self, img: &forma_core::texture::Rgba) -> Result<(), String> {
+        match self.ffmpeg.as_mut() {
+            Some(child) => {
+                let rgb: Vec<u8> = img.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                use std::io::Write;
+                child.stdin.as_mut().unwrap().write_all(&rgb).map_err(|e| format!("ffmpeg pipe: {e}"))?;
+            }
+            None => {
+                let f = self.dir.join(format!("{:04}.png", self.n));
+                std::fs::write(&f, forma_core::view::png_bytes(img)).map_err(|e| format!("write {}: {e}", f.display()))?;
+            }
+        }
+        self.n += 1;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        if let Some(mut child) = self.ffmpeg.take() {
+            drop(child.stdin.take());
+            let status = child.wait().map_err(|e| format!("ffmpeg: {e}"))?;
+            if !status.success() {
+                return Err(format!("ffmpeg exited with {status}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Print each rigged part's animation clips.
+fn print_clips(scene: &Scene) {
+    let mut any = false;
+    for name in scene.part_names() {
+        let Ok(m) = scene.get_part(&name) else { continue };
+        let Some(skin) = m.skin.as_ref() else { continue };
+        any = true;
+        let joints: std::collections::BTreeSet<usize> = skin.rig.joints.iter().map(|j| j.0).collect();
+        println!("clips: {name}: {} joints, {} clips", joints.len(), skin.rig.clips.len());
+        for c in &skin.rig.clips {
+            println!("  - {} {:.2}s ({} channels)", c.name, c.duration, c.channels.len());
+        }
+    }
+    if !any {
+        println!("clips: no rigged or animated parts");
+    }
+}
+
+/// Single-camera render, 360 degree turntable and/or clip playback of the chosen parts.
+#[allow(clippy::too_many_arguments)]
 fn render_views(
     scene: &Scene,
     parts: Option<&[String]>,
@@ -64,16 +165,64 @@ fn render_views(
     turntable: Option<&PathBuf>,
     frames: usize,
     fps: u32,
+    anim: &AnimOpts,
 ) -> Result<(), String> {
+    use forma_core::math::Vec3;
     use forma_core::view::{orbit_framing, png_bytes, render_view};
-    let owned: Vec<std::sync::Arc<forma_core::PolyMesh>> = match parts {
+    use forma_core::PolyMesh;
+    let owned: Vec<std::sync::Arc<PolyMesh>> = match parts {
         Some(names) => names
             .iter()
             .map(|n| scene.get_part(n).map(std::sync::Arc::clone).map_err(|e| e.to_string()))
             .collect::<Result<_, _>>()?,
         None => vec![std::sync::Arc::new(scene.merged_mesh(None).map_err(|e| e.to_string())?)],
     };
-    let meshes: Vec<&forma_core::PolyMesh> = owned.iter().map(|m| m.as_ref()).collect();
+    // The clip each part plays: the named one, else its first clip when playback was asked for.
+    let animate = anim.clip.is_some() || anim.time.is_some() || anim.out.is_some();
+    let clips: Vec<Option<usize>> = owned
+        .iter()
+        .map(|m| {
+            let rig = &m.skin.as_ref()?.rig;
+            match &anim.clip {
+                Some(n) => rig.clip_index(n),
+                None if animate && !rig.clips.is_empty() => Some(0),
+                None => None,
+            }
+        })
+        .collect();
+    let duration = owned
+        .iter()
+        .zip(&clips)
+        .filter_map(|(m, c)| Some(m.skin.as_ref()?.rig.clips[(*c)?].duration))
+        .fold(None, |a: Option<f64>, d| Some(a.map_or(d, |a| a.max(d))));
+    if animate && duration.is_none() {
+        return Err(match &anim.clip {
+            Some(n) => format!("no rendered part has a clip matching '{n}' (see --clip-list)"),
+            None => "no rendered part has an animation clip (see --clip-list)".into(),
+        });
+    }
+    let pose_at = |t: f64| -> Result<Vec<PolyMesh>, String> {
+        owned.iter().zip(&clips).map(|(m, c)| forma_core::skin::posed(m, *c, t, anim.in_place)).collect()
+    };
+    // One loop of the clip at the frame rate (the last key equals the first in a looping clip).
+    let per_loop = duration.map_or(1, |d| ((d * fps as f64).round() as usize).max(1));
+    let loop_frames: Vec<Vec<PolyMesh>> = if duration.is_some() {
+        (0..per_loop).map(|k| pose_at(k as f64 / fps as f64)).collect::<Result<_, _>>()?
+    } else {
+        vec![owned.iter().map(|m| (**m).clone()).collect()]
+    };
+    // A fixed ground and framing over the whole clip, so nothing bobs or zooms between frames.
+    let (mut lo, mut hi) = (Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for m in loop_frames.iter().flatten() {
+        for &v in &m.verts {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    let mut base = opts.clone();
+    if duration.is_some() && base.ground_z.is_none() && lo.z.is_finite() {
+        base.ground_z = Some(lo.z);
+    }
     let mut warned = false;
     let mut report = |w: &[String]| {
         if !warned {
@@ -83,73 +232,61 @@ fn render_views(
             warned = true;
         }
     };
+
     if let Some(path) = png {
-        let (img, w) = render_view(&meshes, opts)?;
+        let still: Vec<PolyMesh> = if duration.is_some() { pose_at(anim.time.unwrap_or(0.0))? } else { loop_frames[0].clone() };
+        let meshes: Vec<&PolyMesh> = still.iter().collect();
+        let (img, w) = render_view(&meshes, &base)?;
         report(&w);
         std::fs::write(path, png_bytes(&img)).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
+
+    if let Some(out) = &anim.out {
+        let mut v = base.clone();
+        if v.ortho_scale.is_none() && v.target.is_none() && lo.x.is_finite() {
+            v.bounds = Some((lo, hi));
+        }
+        if FrameSink::is_video(out) {
+            v.width += v.width % 2;
+            v.height += v.height % 2;
+        }
+        let mut sink = FrameSink::open(out, v.width, v.height, fps)?;
+        for i in 0..per_loop * anim.loops.clamp(1, 1000) {
+            let meshes: Vec<&PolyMesh> = loop_frames[i % per_loop].iter().collect();
+            let (img, w) = render_view(&meshes, &v)?;
+            report(&w);
+            sink.push(&img)?;
+        }
+        sink.finish()?;
+    }
+
     let Some(out) = turntable else { return Ok(()) };
     let frames = frames.clamp(1, 3600);
-    let mut base = orbit_framing(&meshes, opts);
-    let is_video = matches!(out.extension().and_then(|e| e.to_str()), Some("mp4" | "mov" | "mkv" | "webm"));
-    if is_video {
+    let all: Vec<&PolyMesh> = loop_frames.iter().flatten().collect();
+    let mut tt = orbit_framing(&all, &base);
+    if FrameSink::is_video(out) {
         // yuv420p needs even dimensions.
-        base.width += base.width % 2;
-        base.height += base.height % 2;
+        tt.width += tt.width % 2;
+        tt.height += tt.height % 2;
     }
-    let mut frames_dir = out.to_path_buf();
-    let mut ffmpeg = if is_video {
-        let bin = std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".into());
-        Command::new(&bin)
-            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24"])
-            .args(["-s", &format!("{}x{}", base.width, base.height), "-r", &fps.to_string(), "-i", "-"])
-            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart"])
-            .arg(out)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                frames_dir = out.with_extension("frames");
-                eprintln!("WARN: cannot start {bin} ({e}); writing PNG frames to {} instead", frames_dir.display());
-            })
-            .ok()
-    } else {
-        None
-    };
-    if ffmpeg.is_none() {
-        std::fs::create_dir_all(&frames_dir).map_err(|e| format!("create {}: {e}", frames_dir.display()))?;
-    }
+    let mut sink = FrameSink::open(out, tt.width, tt.height, fps)?;
     for i in 0..frames {
-        let mut v = base.clone();
+        let mut v = tt.clone();
         let turn = 360.0 * i as f64 / frames as f64;
-        v.yaw_deg = base.yaw_deg + turn;
+        v.yaw_deg = tt.yaw_deg + turn;
         // An explicit sun turns with the camera too (camera-left already follows the yaw).
         // Yaw turns the camera clockwise seen from above, so rotate the sun by -turn about Z.
-        if let Some(d) = base.sun_dir {
+        if let Some(d) = tt.sun_dir {
             let (s, c) = (-turn.to_radians()).sin_cos();
-            v.sun_dir = Some(forma_core::math::Vec3::new(d.x * c - d.y * s, d.x * s + d.y * c, d.z));
+            v.sun_dir = Some(Vec3::new(d.x * c - d.y * s, d.x * s + d.y * c, d.z));
         }
+        // A clip keeps looping under the orbit.
+        let meshes: Vec<&PolyMesh> = loop_frames[i % loop_frames.len()].iter().collect();
         let (img, w) = render_view(&meshes, &v)?;
         report(&w);
-        match ffmpeg.as_mut() {
-            Some(child) => {
-                let rgb: Vec<u8> = img.px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-                use std::io::Write;
-                child.stdin.as_mut().unwrap().write_all(&rgb).map_err(|e| format!("ffmpeg pipe: {e}"))?;
-            }
-            None => {
-                let f = frames_dir.join(format!("{i:04}.png"));
-                std::fs::write(&f, png_bytes(&img)).map_err(|e| format!("write {}: {e}", f.display()))?;
-            }
-        }
+        sink.push(&img)?;
     }
-    if let Some(mut child) = ffmpeg {
-        drop(child.stdin.take());
-        let status = child.wait().map_err(|e| format!("ffmpeg: {e}"))?;
-        if !status.success() {
-            return Err(format!("ffmpeg exited with {status}"));
-        }
-    }
-    Ok(())
+    sink.finish()
 }
 
 fn export_with_blend_bridge(scene: &Scene, out: &PathBuf) -> Result<(), String> {
@@ -269,6 +406,8 @@ fn main() {
     let mut turntable: Option<PathBuf> = None;
     let mut frames: usize = 120;
     let mut fps: u32 = 30;
+    let mut anim = AnimOpts { loops: 1, ..Default::default() };
+    let mut clip_list = false;
     let mut in_file: Option<String> = None;
 
     let mut i = 1;
@@ -361,6 +500,33 @@ fn main() {
             "--fps" if i + 1 < args.len() => {
                 fps = parse_num(&args[i], &args[i + 1]).max(1.0) as u32;
                 i += 2;
+            }
+            "--clip" if i + 1 < args.len() => {
+                anim.clip = Some(args[i + 1].clone());
+                view.get_or_insert_with(Default::default);
+                i += 2;
+            }
+            "--time" if i + 1 < args.len() => {
+                anim.time = Some(parse_num(&args[i], &args[i + 1]));
+                view.get_or_insert_with(Default::default);
+                i += 2;
+            }
+            "--anim" if i + 1 < args.len() => {
+                anim.out = Some(PathBuf::from(&args[i + 1]));
+                view.get_or_insert_with(Default::default);
+                i += 2;
+            }
+            "--loops" if i + 1 < args.len() => {
+                anim.loops = parse_num(&args[i], &args[i + 1]).max(1.0) as usize;
+                i += 2;
+            }
+            "--in-place" => {
+                anim.in_place = true;
+                i += 1;
+            }
+            "--clip-list" => {
+                clip_list = true;
+                i += 1;
             }
             "--no-shadows" => {
                 view.get_or_insert_with(Default::default).shadows = false;
@@ -479,7 +645,7 @@ fn main() {
                     v.width = sz as u32;
                     v.height = sz as u32;
                 }
-                if let Err(e) = render_views(&scene, parts.as_deref(), &v, render_path.as_ref(), turntable.as_ref(), frames, fps) {
+                if let Err(e) = render_views(&scene, parts.as_deref(), &v, render_path.as_ref(), turntable.as_ref(), frames, fps, &anim) {
                     eprintln!("ERR: render failed: {e}");
                     process::exit(1);
                 }
@@ -499,6 +665,9 @@ fn main() {
                 println!("{}", serde_json::to_string(&obs).unwrap());
             } else {
                 println!("{}", obs.text);
+            }
+            if clip_list {
+                print_clips(&scene);
             }
             if strict && !obs.ok {
                 process::exit(3);

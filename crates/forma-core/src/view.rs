@@ -34,6 +34,8 @@ pub struct ViewOpts {
     pub fov_deg: f64,
     /// Point the camera looks at; `None` uses the framed centre.
     pub target: Option<Vec3>,
+    /// Box (min, max) to frame instead of the meshes' bounds, e.g. the union over an animation.
+    pub bounds: Option<(Vec3, Vec3)>,
     /// Direction toward the sun; `None` puts it camera-left, mid-high (turns with the camera).
     pub sun_dir: Option<Vec3>,
     pub sun_color: [f64; 3],
@@ -66,6 +68,7 @@ impl Default for ViewOpts {
             ortho_scale: None,
             fov_deg: 35.0,
             target: None,
+            bounds: None,
             sun_dir: None,
             sun_color: [1.0, 0.82, 0.58],
             sun_strength: 4.5,
@@ -244,7 +247,7 @@ fn mesh_bounds(tris: &[Tri]) -> (Vec3, Vec3) {
 /// Frame the camera: explicit target/scale, or the projected bounds of the meshes times `fit`.
 fn make_camera(opts: &ViewOpts, tris: &[Tri], w: u32, h: u32) -> Camera {
     let (right, up, fwd) = basis(-opts.cam_dir());
-    let (lo, hi) = mesh_bounds(tris);
+    let (lo, hi) = opts.bounds.unwrap_or_else(|| mesh_bounds(tris));
     let centre = (lo + hi) * 0.5;
     let aspect = w as f64 / h as f64;
     // Projected extents of the bounding-box corners around `centre`.

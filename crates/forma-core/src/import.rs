@@ -261,7 +261,7 @@ fn node_local_matrix(node: &Value) -> [[f64; 4]; 4] {
 }
 
 /// Byte slice of an accessor's data plus its element stride (honours `byteStride` and `byteOffset`).
-fn accessor_slice<'a>(
+pub(crate) fn accessor_slice<'a>(
     acc: &Value,
     buffer_views: &[Value],
     bin: &'a [u8],
@@ -447,7 +447,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
     let mats_arr = gltf.get("materials").and_then(|v| v.as_array());
 
     // Build node world transforms -> (mesh_idx, world_matrix) starting from active scene roots
-    let mut mesh_instances: Vec<(usize, [[f64; 4]; 4])> = Vec::new();
+    let mut mesh_instances: Vec<(usize, [[f64; 4]; 4], usize)> = Vec::new();
     if let Some(nodes) = gltf.get("nodes").and_then(|v| v.as_array()) {
         let mut stack: Vec<(usize, [[f64; 4]; 4], usize)> = Vec::new();
         let active_scene_idx = gltf.get("scene").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -492,7 +492,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
             let local = node_local_matrix(&nodes[ni]);
             let world = mat4_mul(&parent_m, &local);
             if let Some(mi) = nodes[ni].get("mesh").and_then(|v| v.as_u64()) {
-                mesh_instances.push((mi as usize, world));
+                mesh_instances.push((mi as usize, world, ni));
             }
             if let Some(ch) = nodes[ni].get("children").and_then(|v| v.as_array()) {
                 for c in ch {
@@ -505,7 +505,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
     }
     if mesh_instances.is_empty() {
         for i in 0..meshes_arr.len() {
-            mesh_instances.push((i, mat4_identity()));
+            mesh_instances.push((i, mat4_identity(), usize::MAX));
         }
     }
 
@@ -517,10 +517,61 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
     let mut tex_budget: usize = MAX_IMPORT_BYTES;
     let mut any_normals = false;
 
-    for (mesh_idx, world_m) in mesh_instances {
+    // Rigged or animated files keep their node hierarchy, joints and clips. Skinned instances bind
+    // through their skin; other mesh instances bind rigidly to their own node.
+    let non_empty = |k: &str| gltf.get(k).and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty());
+    let mut rig = if non_empty("skins") || non_empty("animations") {
+        Some(crate::skin::read_rig(&gltf, accessors, buffer_views, bin)?)
+    } else {
+        None
+    };
+    let mut vbind: Vec<([u16; 4], [f32; 4])> = Vec::new();
+
+    for (mesh_idx, world_m, node_idx) in mesh_instances {
         let Some(mobj) = meshes_arr.get(mesh_idx) else { continue };
         let Some(prims) = mobj.get("primitives").and_then(|v| v.as_array()) else { continue };
         let flip_winding = mat4_det3(&world_m) < 0.0;
+        // This instance's joint-table entries: (skin joints local -> global, rigid entry).
+        let mut joint_map: Vec<u16> = Vec::new();
+        let mut rigid_joint: u16 = 0;
+        if let Some(rig) = rig.as_mut() {
+            let w_inv = crate::skin::mat_inverse(&world_m).unwrap_or(crate::skin::IDENTITY);
+            let mut push = |node: usize, ibm: crate::skin::Mat4| -> Result<u16, String> {
+                if rig.joints.len() >= u16::MAX as usize {
+                    return Err("GLB has too many joints".into());
+                }
+                rig.joints.push((node, crate::skin::mat_mul(&ibm, &w_inv)));
+                Ok((rig.joints.len() - 1) as u16)
+            };
+            let skin_def = gltf
+                .get("nodes")
+                .and_then(|n| n.get(node_idx))
+                .and_then(|n| n.get("skin"))
+                .and_then(|v| v.as_u64())
+                .and_then(|si| gltf.get("skins").and_then(|s| s.get(si as usize)));
+            if let Some(sk) = skin_def {
+                let joints: Vec<usize> = sk.get("joints").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|j| j.as_u64().map(|x| x as usize)).collect()).unwrap_or_default();
+                let ibms = match sk.get("inverseBindMatrices").and_then(|v| v.as_u64()).and_then(|i| accessors.get(i as usize)) {
+                    Some(acc) => crate::skin::read_floats(acc, buffer_views, bin, 16)?,
+                    None => Vec::new(),
+                };
+                for (k, &jn) in joints.iter().enumerate() {
+                    if jn >= rig.nodes.len() {
+                        return Err("GLB skin joint index out of range".into());
+                    }
+                    let ibm = match ibms.get(k * 16..k * 16 + 16) {
+                        Some(c) => crate::skin::mat_from_gltf(&c.iter().map(|&x| x as f64).collect::<Vec<_>>()),
+                        None => crate::skin::IDENTITY,
+                    };
+                    joint_map.push(push(jn, ibm)?);
+                }
+            }
+            // Unskinned geometry follows its own node rigidly.
+            let unskinned = |p: &Value| p.get("attributes").and_then(|a| a.get("JOINTS_0")).is_none();
+            if joint_map.is_empty() || prims.iter().any(unskinned) {
+                rigid_joint = push(node_idx, crate::skin::IDENTITY)?;
+            }
+        }
         for prim in prims {
             // Mode defaults to 4 (TRIANGLES)
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
@@ -542,6 +593,28 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                 return Err("GLB POSITION buffer slice out of bounds".into());
             }
 
+            // Per-vertex skin influences of this primitive, mapped to the global joint table.
+            let attr = |k: &str| prim.get("attributes").and_then(|a| a.get(k)).and_then(|v| v.as_u64()).and_then(|i| accessors.get(i as usize));
+            let local_bind: Option<(Vec<[u16; 4]>, Vec<f32>)> = match (rig.is_some() && !joint_map.is_empty(), attr("JOINTS_0"), attr("WEIGHTS_0")) {
+                (true, Some(ja), Some(wa)) => {
+                    let j = crate::skin::read_joints(ja, buffer_views, bin)?;
+                    let w = crate::skin::read_floats(wa, buffer_views, bin, 4)?;
+                    if j.len() != pos_count || w.len() != pos_count * 4 {
+                        return Err("GLB JOINTS_0/WEIGHTS_0 count differs from POSITION count".into());
+                    }
+                    Some((j, w))
+                }
+                _ => None,
+            };
+            let binding = |i: usize| -> ([u16; 4], [f32; 4]) {
+                match &local_bind {
+                    Some((j, w)) => crate::skin::normalize_influences(
+                        (0..4).filter_map(|k| joint_map.get(j[i][k] as usize).map(|&g| (g, w[i * 4 + k]))).collect(),
+                    ),
+                    None => ([rigid_joint, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+                }
+            };
+
             let mut local_v: Vec<usize> = Vec::with_capacity(pos_count);
             for i in 0..pos_count {
                 let p_off = pos_off + i * pos_stride;
@@ -558,6 +631,9 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                     wp_raw
                 };
                 let vi = *weld.entry(weld_key(wp)).or_insert_with(|| out.add_vert(wp));
+                if rig.is_some() && vi == vbind.len() {
+                    vbind.push(binding(i));
+                }
                 local_v.push(vi);
             }
 
@@ -691,6 +767,18 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
         // above the angle) instead of faceting it on re-export.
         out.smooth_angle_deg = Some(IMPORT_SMOOTH_ANGLE_DEG);
         out.weighted_normals = true;
+    }
+    if let Some(rig) = rig {
+        if vbind.len() == out.verts.len() {
+            let (root, bind_fix) = if convert_yup { (crate::skin::YUP_TO_ZUP, crate::skin::ZUP_TO_YUP) } else { (crate::skin::IDENTITY, crate::skin::IDENTITY) };
+            out.skin = Some(crate::skin::Skin {
+                rig: Arc::new(rig),
+                root,
+                bind_fix,
+                joints: vbind.iter().map(|b| b.0).collect(),
+                weights: vbind.iter().map(|b| b.1).collect(),
+            });
+        }
     }
     ensure_outward_winding_if_closed(&mut out);
     Ok(out)
