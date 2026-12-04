@@ -50,7 +50,7 @@ EOF
 git clone https://github.com/wrong-nebula/forma.git
 cd forma
 cargo build --release
-./target/release/forma eval --strict --out flange.glb --render flange.png --draw flange.svg script.forma
+./target/release/forma eval --strict --out flange.glb --render flange.png --draw flange.svg examples/flange.forma
 ```
 
 <p align="center">
