@@ -385,7 +385,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "mat" | "material" => 4,
         "mirror" => 2,
         "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
-        "decimate" | "lod" | "remesh" => 1,
+        "decimate" | "lod" | "remesh" | "box_uv" => 1,
         "flat" => 0,
         "smooth" | "unwrap" | "uv" => 2,
         "solidify" | "deform" | "bisect" => 3,
@@ -416,7 +416,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
     "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
-    "solidify", "deform", "unwrap", "uv", "remesh", "bisect",
+    "solidify", "deform", "unwrap", "uv", "box_uv", "remesh", "bisect",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -522,6 +522,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
         "unwrap" | "uv" => &["angle", "margin"],
+        "box_uv" => &["tile"],
         "remesh" => &["voxel_size", "size"],
         "bisect" => &["normal", "offset", "clear_inner"],
         _ => return None,
@@ -2056,6 +2057,12 @@ impl<'a> Parser<'a> {
                     "uv: charts={} util={:.1}% stretch={:.3} inv={}",
                     stats.charts, stats.utilization * 100.0, stats.mean_stretch, stats.inverted_tris
                 ));
+                Ok(mesh)
+            }
+            "box_uv" => {
+                let tile = kw.get("tile").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0);
+                forma_core::uv::unwrap_box(&mut mesh, self.scene.unit.meters_per_unit(), tile)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
                 Ok(mesh)
             }
             "remesh" => {
