@@ -208,25 +208,22 @@ fn main() {
                         feats.summary(name, unit)
                     );
                     if as_json {
-                        println!(
-                            "{}",
-                            serde_json::json!({
-                                "ok": true,
-                                "elapsed_ms": ms,
-                                "part": name,
-                                "unit": unit.symbol(),
-                                "invariants": inv,
-                                "features": feats,
-                                "text": text,
-                            })
-                        );
+                        print_line(serde_json::json!({
+                            "ok": true,
+                            "elapsed_ms": ms,
+                            "part": name,
+                            "unit": unit.symbol(),
+                            "invariants": inv,
+                            "features": feats,
+                            "text": text,
+                        }));
                     } else {
-                        println!("{text}");
+                        print_line(text);
                     }
                 }
                 Err(e) => {
                     if as_json {
-                        println!("{}", serde_json::json!({ "ok": false, "error": e }));
+                        print_line(serde_json::json!({ "ok": false, "error": e }));
                     } else {
                         eprintln!("ERR: {e}");
                     }
