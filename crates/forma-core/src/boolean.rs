@@ -1397,7 +1397,9 @@ fn unfold_coplanar_slivers(mesh: &mut PolyMesh) {
                 edge_inc.push(((lo << 32) | hi, fi as u32, ei as u8));
             }
         }
-        edge_inc.sort_unstable();
+        // Entries are pushed in ascending (fi, ei) order, so a stable sort by edge key alone
+        // reproduces the full lexicographic tuple order.
+        crate::sort::radix_sort_by_key(&mut edge_inc, |e| e.0);
         let has_edge = |u: usize, v: usize| -> bool {
             let (lo, hi) = if u < v { (u as u64, v as u64) } else { (v as u64, u as u64) };
             let ek = (lo << 32) | hi;
@@ -1713,7 +1715,7 @@ fn count_bad_edges(mesh: &PolyMesh) -> usize {
             }
         }
     }
-    edges.sort_unstable();
+    crate::sort::radix_sort_u64(&mut edges);
     let mut bad = 0usize;
     let mut i = 0;
     let m = edges.len();
@@ -1807,7 +1809,7 @@ fn collect_bad_edges_and_verts(mesh: &PolyMesh) -> (Vec<u64>, Vec<usize>, Vec<bo
             }
         }
     }
-    edges.sort_unstable();
+    crate::sort::radix_sort_u64(&mut edges);
     let mut bad_edges: Vec<u64> = Vec::new();
     let mut bad_verts: Vec<usize> = Vec::new();
     let mut bad_mask = vec![false; mesh.verts.len()];
@@ -2348,7 +2350,8 @@ fn prune_folded_flaps(mesh: &mut PolyMesh) {
                 }
             }
         }
-        edge_inc.sort_unstable();
+        // Pushed in ascending face order: stable sort by edge key == full tuple sort.
+        crate::sort::radix_sort_by_key(&mut edge_inc, |e| e.0);
         let mut counts: Vec<(u64, u32, usize, usize)> = Vec::with_capacity(edge_inc.len() / 2 + 1);
         let mut i = 0;
         while i < edge_inc.len() {
@@ -2527,7 +2530,7 @@ fn count_bad_or_unoriented_edges(mesh: &PolyMesh) -> usize {
             }
         }
     }
-    half_edges.sort_unstable();
+    crate::sort::radix_sort_u64(&mut half_edges);
     let mut bad = 0usize;
     let mut i = 0;
     let m = half_edges.len();
@@ -3008,8 +3011,9 @@ fn apply_disjoint_group(
 }
 
 /// Batch boolean of `a` with multiple tool meshes.
-/// Pairwise-disjoint tools are chunked (up to 4 tools / 256 faces per pass) into fast BVH boolean
-/// passes with automatic binary-split fallback on any grazing seam, while overlapping tools run sequentially.
+/// Pairwise-disjoint tools are chunked into fast BVH boolean passes (up to 4 tools / 256 faces per
+/// pass, or 64 tools / 16384 faces once the target has 4096+ faces) with automatic
+/// binary-split fallback on any grazing seam, while overlapping tools run sequentially.
 pub fn boolean_batch(
     a: &PolyMesh,
     tools: &[PolyMesh],
@@ -3034,6 +3038,12 @@ pub fn boolean_batch(
     // while preventing 8-20+ hole rows from shattering 2 giant plate triangles with 500+ planes).
     const MAX_BATCH_TOOLS: usize = 4;
     const MAX_BATCH_FACES: usize = 256;
+    // Every pass re-runs weld/T-junction/sliver cleanup over the whole target, so on a large
+    // target (a 500-hole perforated plate) 4-tool passes make the batch quadratic in the hole
+    // count. Once the target is big enough for that cleanup to dominate, take wider batches.
+    const LARGE_TARGET_FACES: usize = 4096;
+    const LARGE_BATCH_TOOLS: usize = 64;
+    const LARGE_BATCH_FACES: usize = 16_384;
     let target_scale = a.aabb().size().len().max(1e-6);
     let disj_eps = (1e-4_f64).min(1e-4 * target_scale);
     let bbs: Vec<Aabb> = tools.iter().map(|t| t.aabb()).collect();
@@ -3044,16 +3054,21 @@ pub fn boolean_batch(
             continue;
         }
         used[i] = true;
+        let (max_tools, max_faces) = if acc.faces.len() >= LARGE_TARGET_FACES {
+            (LARGE_BATCH_TOOLS, LARGE_BATCH_FACES)
+        } else {
+            (MAX_BATCH_TOOLS, MAX_BATCH_FACES)
+        };
         let mut group: Vec<&PolyMesh> = vec![&tools[i]];
         let mut group_faces = tools[i].faces.len();
         let mut batch_bbs = vec![bbs[i]];
         let mut group_bb = bbs[i];
         let mut min_tool_dim = bbs[i].size().len();
         for j in (i + 1)..tools.len() {
-            if used[j] || group.len() >= MAX_BATCH_TOOLS {
+            if used[j] || group.len() >= max_tools {
                 continue;
             }
-            if group_faces + tools[j].faces.len() > MAX_BATCH_FACES {
+            if group_faces + tools[j].faces.len() > max_faces {
                 continue;
             }
             if !batch_bbs.iter().any(|bb| bb.overlaps(&bbs[j], disj_eps)) {
