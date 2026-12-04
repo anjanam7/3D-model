@@ -54,7 +54,8 @@ flange = box(4, 2, 0.4)
 section(flange, 0.0)
 EOF
 
-# 3. Standalone deterministic geometric lint + pairwise assembly contact graph
+# 3. Save a Forma-Pipe script to disk (or reuse one from step 2), then run standalone deterministic geometric lint + pairwise assembly contact graph
+echo 'flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))' > script.forma  # write any Forma-Pipe script first
 forma lint --json script.forma
 ```
 

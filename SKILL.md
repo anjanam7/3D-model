@@ -32,6 +32,7 @@ Use either the compiled native binary (`forma`) or the cross-platform npm CLI (`
 ```bash
 forma spec                                       # Print ~485-token language reference
 forma spec --gbnf                                # Print GBNF grammar for constrained decoding
+echo 'flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))' > script.forma  # write any Forma-Pipe script first
 forma lint --json script.forma                   # Deterministic Layer A lint + contact graph
 forma eval --strict --critique --scene \
   --out scene.glb \

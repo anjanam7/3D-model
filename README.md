@@ -50,6 +50,13 @@ EOF
 git clone https://github.com/wrong-nebula/forma.git
 cd forma
 cargo build --release
+cat > script.forma <<'EOF'
+flange = box(4, 2, 0.4)
+  | mat("brushed_steel", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)
+  | cut(cyl(0.5, 1))
+  | cut(cyl(0.25, 1), at=[(-1.4,-0.5,0), (-1.4,0.5,0), (1.4,-0.5,0), (1.4,0.5,0)])
+section(flange, 0.0)
+EOF
 ./target/release/forma eval --strict --out flange.glb --render flange.png --draw flange.svg script.forma
 ```
 
@@ -85,6 +92,7 @@ Add Forma's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **900 `o2
 
 Or invoke directly from any shell-capable agent:
 ```bash
+echo 'flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))' > script.forma  # write any Forma-Pipe script first
 forma spec                                                # ~485-token language reference
 forma eval --strict --critique --out out.glb script.forma # transactional eval + 0-tok clean critique
 forma lint --json script.forma                            # Layer A geometric lint + contact graph
@@ -102,6 +110,7 @@ Install or run Forma's zero-dependency WebAssembly engine directly from npm ([**
 
 ```bash
 npm install forma-3d          # JS/TS ESM + WASM library + CLI + MCP server
+echo 'flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))' > script.forma  # write any Forma-Pipe script first
 npx -y forma-3d eval --strict --out part.glb script.forma
 npx -y -p forma-3d forma-3d-mcp  # stdio MCP server
 ```
