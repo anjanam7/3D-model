@@ -102,6 +102,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Smooth Normals & LSCM UVs:\n\
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2\n\
+             - `box_uv(tile=1)` — world-scale box projection for tiling materials: 1 UV repeat per `tile` metres on every face\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
         ),
         "remesh" => Ok(
