@@ -12,14 +12,24 @@ use forma_lang::{
     eval_script, is_invariant_violation_err, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE,
     SPEC_PIPE_GBNF,
 };
-use std::io::{self, Read};
+use std::fmt::Display;
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+fn print_line(line: impl Display) {
+    if let Err(error) = writeln!(io::stdout().lock(), "{line}") {
+        if error.kind() != io::ErrorKind::BrokenPipe {
+            eprintln!("ERR: cannot write to stdout: {error}");
+            process::exit(1);
+        }
+    }
+}
+
 fn print_help() {
-    println!(
+    print_line(format_args!(
         "forma {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\
          \n\
          USAGE:\n\
@@ -53,7 +63,7 @@ fn print_help() {
            1  Script, I/O, or export error\n\
            2  Invalid CLI usage or flag\n\
            3  Strict manifold/invariant check failed"
-    );
+    ));
 }
 
 fn main() {
@@ -65,7 +75,7 @@ fn main() {
 
     match args[0].as_str() {
         "version" | "--version" | "-V" => {
-            println!("forma {VERSION}");
+            print_line(format_args!("forma {VERSION}"));
             return;
         }
         "spec" => {
@@ -114,22 +124,19 @@ fn main() {
             }
             if let Some(t) = topic {
                 match spec_topic(&t) {
-                    Ok(s) => println!("{s}"),
+                    Ok(s) => print_line(s),
                     Err(e) => {
                         eprintln!("ERR: {e}");
                         process::exit(2);
                     }
                 }
             } else if gbnf {
-                println!("{SPEC_PIPE_GBNF}");
+                print_line(SPEC_PIPE_GBNF);
             } else {
-                println!(
-                    "{}",
-                    match dialect {
-                        Dialect::Pipe => SPEC_PIPE,
-                        Dialect::Compact => SPEC_COMPACT,
-                    }
-                );
+                print_line(match dialect {
+                    Dialect::Pipe => SPEC_PIPE,
+                    Dialect::Compact => SPEC_COMPACT,
+                });
             }
             return;
         }
@@ -372,9 +379,9 @@ fn main() {
             if is_lint_cmd {
                 let rep = lint_report.unwrap();
                 if as_json {
-                    println!("{}", serde_json::to_string(&rep).unwrap());
+                    print_line(serde_json::to_string(&rep).unwrap());
                 } else {
-                    println!("{}", rep.full_text());
+                    print_line(rep.full_text());
                 }
             } else if as_json {
                 if let Some(rep) = lint_report {
@@ -382,15 +389,15 @@ fn main() {
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("lint".into(), serde_json::to_value(&rep).unwrap());
                     }
-                    println!("{}", val);
+                    print_line(val);
                 } else {
-                    println!("{}", serde_json::to_string(&obs).unwrap());
+                    print_line(serde_json::to_string(&obs).unwrap());
                 }
             } else {
-                println!("{}", obs.text);
+                print_line(obs.text);
                 if let Some(rep) = lint_report {
                     if let Some(crit) = rep.critique_text() {
-                        println!("{crit}");
+                        print_line(crit);
                     }
                 }
             }
@@ -400,7 +407,7 @@ fn main() {
         }
         Err(e) => {
             if as_json {
-                println!("{}", serde_json::json!({ "ok": false, "error": e }));
+                print_line(serde_json::json!({ "ok": false, "error": e }));
             } else {
                 eprintln!("ERR: {e}");
             }
