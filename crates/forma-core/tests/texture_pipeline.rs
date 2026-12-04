@@ -205,7 +205,7 @@ fn paint_by_box_and_uv_copies_materials_and_survives_export() {
     let total = m.faces.len();
     // Upper half glows; textures stay on the copied material.
     let top = PaintSelect { bbox: Some((Vec3::new(-2.0, -2.0, 0.0), Vec3::new(2.0, 2.0, 2.0))), ..Default::default() };
-    let n = m.paint(&top, None, Some([2.0, 1.5, 0.5]));
+    let n = m.paint(&top, None, Some(([1.0, 0.75, 0.25], 2.0)));
     assert!(n > total / 3 && n < total * 2 / 3, "painted {n} of {total}");
     assert_eq!(m.materials.len(), 2);
     let lit = &m.materials[1];

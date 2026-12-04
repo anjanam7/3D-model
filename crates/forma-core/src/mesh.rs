@@ -373,7 +373,7 @@ impl PolyMesh {
         n
     }
 
-    pub fn paint(&mut self, sel: &PaintSelect, color: Option<[f32; 3]>, emissive: Option<[f32; 3]>) -> usize {
+    pub fn paint(&mut self, sel: &PaintSelect, color: Option<[f32; 3]>, emissive: Option<([f32; 3], f32)>) -> usize {
         if self.materials.is_empty() {
             self.materials.push(Material::default());
         }
@@ -389,11 +389,10 @@ impl PolyMesh {
                     if let Some(c) = color {
                         m.color = [c[0], c[1], c[2], m.color[3]];
                     }
-                    if let Some(e) = emissive {
-                        // Stored as a 0..1 colour plus a strength; brightness above 1 moves into the strength.
-                        let k = e.iter().fold(1.0f32, |a, &c| a.max(c));
-                        m.emissive = e.map(|c| (c / k).max(0.0));
-                        m.emissive_strength = k;
+                    if let Some((e, strength)) = emissive {
+                        // Display sRGB colour and a separate strength, as `mat()` stores them.
+                        m.emissive = e.map(|c| c.clamp(0.0, 1.0));
+                        m.emissive_strength = strength.max(0.0);
                         m.emissive_tex = None;
                     }
                     let n = self.add_material(m);

@@ -2402,7 +2402,7 @@ impl<'a> Parser<'a> {
                 let rgb = |v: &Val| v.as_vec3(&ctx).map(|c| [c.x as f32, c.y as f32, c.z as f32]);
                 let color = kw.get("color").or_else(|| pos.first()).map(rgb).transpose()?;
                 let strength = kw.get("strength").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0) as f32;
-                let emissive = kw.get("emissive").map(rgb).transpose()?.map(|e| e.map(|c| c * strength));
+                let emissive = kw.get("emissive").map(rgb).transpose()?.map(|e| (e, strength));
                 if color.is_none() && emissive.is_none() {
                     return Err(format!("{ctx}: give color=(r,g,b) and/or emissive=(r,g,b)"));
                 }
