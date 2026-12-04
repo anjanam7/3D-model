@@ -80,17 +80,139 @@ struct Framebuffer {
     zbuf: Vec<f32>,
 }
 
+/// Frames below this many pixels render on the calling thread (thread start-up would dominate).
+const PARALLEL_MIN_PIXELS: usize = 1 << 20;
+/// Upper bound on render bands (threads) per pass.
+const MAX_RENDER_BANDS: usize = 16;
+
+#[cfg(test)]
+thread_local! {
+    /// Forces a band count in tests so banded output can be compared with single-band output.
+    static TEST_RENDER_BANDS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Number of row bands (one thread each) to split a `pixels`-sized frame into.
+fn render_band_count(pixels: usize) -> usize {
+    #[cfg(test)]
+    if let Some(n) = TEST_RENDER_BANDS.with(|c| c.get()) {
+        return n;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = pixels;
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if pixels < PARALLEL_MIN_PIXELS {
+            return 1;
+        }
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(MAX_RENDER_BANDS)
+    }
+}
+
+/// Run `f` over framebuffer rows `rows.0..rows.1` split into up to `bands` contiguous bands,
+/// one scoped thread per band (single band: runs inline; wasm32: always a single band).
+fn for_each_band<F>(fb: &mut Framebuffer, rows: (i32, i32), bands: usize, f: F)
+where
+    F: Fn(&mut Band<'_>) + Sync,
+{
+    let (w, h) = (fb.w, fb.h);
+    let lo = rows.0.max(0);
+    let hi = rows.1.min(h as i32);
+    if hi <= lo || w == 0 {
+        return;
+    }
+    let (lo_u, hi_u) = (lo as usize, hi as usize);
+    let rgb = &mut fb.rgb[lo_u * w * 3..hi_u * w * 3];
+    let zbuf = &mut fb.zbuf[lo_u * w..hi_u * w];
+    #[cfg(target_arch = "wasm32")]
+    let bands = 1;
+    let bands = bands.clamp(1, hi_u - lo_u);
+    if bands == 1 {
+        f(&mut Band { w, h, y_lo: lo, y_hi: hi, rgb, zbuf });
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let per = (hi_u - lo_u).div_ceil(bands);
+        let f = &f;
+        std::thread::scope(|scope| {
+            for (i, (rgb, zbuf)) in rgb.chunks_mut(per * w * 3).zip(zbuf.chunks_mut(per * w)).enumerate() {
+                let y_lo = lo + (i * per) as i32;
+                let y_hi = y_lo + (zbuf.len() / w) as i32;
+                scope.spawn(move || f(&mut Band { w, h, y_lo, y_hi, rgb, zbuf }));
+            }
+        });
+    }
+}
+
+/// Opaque triangle draw command, shaded once per view and replayed by every band.
+enum DrawCmd {
+    Flat([[f32; 3]; 3], [u8; 3]),
+    Gouraud([[f32; 3]; 3], [[f32; 3]; 3]),
+}
+
+/// Translucent triangle draw command (already depth-sorted back to front).
+struct BlendCmd {
+    p: [[f32; 3]; 3],
+    c: [[f32; 3]; 3],
+    alpha: f32,
+}
+
 impl Framebuffer {
-    fn reset(&mut self, w: usize, h: usize) {
+    /// Resize to `w`x`h` and clear to the studio background in `bands` parallel row bands.
+    fn reset(&mut self, w: usize, h: usize, bands: usize) {
         self.w = w;
         self.h = h;
-        let rgb_len = w * h * 3;
-        if self.rgb.len() != rgb_len {
-            self.rgb.resize(rgb_len, 0);
+        // Fresh zeroed allocations instead of `resize` + fill: the OS hands back zero pages lazily,
+        // so the only full write is the (parallel) clear below.
+        if self.rgb.len() != w * h * 3 {
+            self.rgb = vec![0; w * h * 3];
         }
-        let inv_h = 1.0f32 / (h.max(1) as f32);
+        if self.zbuf.len() != w * h {
+            self.zbuf = vec![0.0; w * h];
+        }
+        for_each_band(self, (0, h as i32), bands, |band| band.clear());
+    }
+
+    /// The whole framebuffer as one band.
+    fn full_band(&mut self) -> Band<'_> {
+        Band {
+            w: self.w,
+            h: self.h,
+            y_lo: 0,
+            y_hi: self.h as i32,
+            rgb: &mut self.rgb,
+            zbuf: &mut self.zbuf,
+        }
+    }
+}
+
+/// Rows `y_lo..y_hi` (all columns) of a [`Framebuffer`]. Rasterizers write only inside the band
+/// but step their per-row edge/depth/color accumulators from the same first row as a full-frame
+/// render, so splitting a frame into bands produces byte-identical pixels.
+struct Band<'a> {
+    w: usize,
+    /// Full framebuffer height (not the band's).
+    h: usize,
+    y_lo: i32,
+    y_hi: i32,
+    rgb: &'a mut [u8],
+    zbuf: &'a mut [f32],
+}
+
+impl Band<'_> {
+    /// Fill the band with the studio vertical gradient and reset depth.
+    fn clear(&mut self) {
+        let w = self.w;
+        let inv_h = 1.0f32 / (self.h.max(1) as f32);
         // Subtle studio vertical gradient — fill 8 pixels (24 bytes) at a time for SIMD stores
-        for (y, row) in self.rgb.chunks_exact_mut(w * 3).enumerate() {
+        for (k, row) in self.rgb.chunks_exact_mut(w * 3).enumerate() {
+            let y = self.y_lo as usize + k;
             let t = y as f32 * inv_h;
             let r = (246.0 - 12.0 * t) as u8;
             let g = (248.0 - 11.0 * t) as u8;
@@ -109,20 +231,16 @@ impl Framebuffer {
                 dst[2] = b;
             }
         }
-        let z_len = w * h;
-        if self.zbuf.len() != z_len {
-            self.zbuf.resize(z_len, 2.0);
-        }
         // Valid projected depth is strictly in [0.0, 1.0]; 2.0 is finite sentinel for fast branchless SSAO.
         self.zbuf.fill(2.0);
     }
 
     #[inline]
     fn set_px(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8) {
-        if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+        if x < 0 || y < self.y_lo || x >= self.w as i32 || y >= self.y_hi {
             return;
         }
-        let idx = (y as usize * self.w + x as usize) * 3;
+        let idx = ((y - self.y_lo) as usize * self.w + x as usize) * 3;
         self.rgb[idx] = r;
         self.rgb[idx + 1] = g;
         self.rgb[idx + 2] = b;
@@ -151,7 +269,7 @@ impl Framebuffer {
         let x1 = max_x.min(vp.2 - 1);
         let y0 = min_y.max(vp.1);
         let y1 = max_y.min(vp.3 - 1);
-        if x0 > x1 || y0 > y1 {
+        if x0 > x1 || y0 > y1 || y1 < self.y_lo || y0 >= self.y_hi {
             return;
         }
 
@@ -187,7 +305,18 @@ impl Framebuffer {
         let x0u = x0 as usize;
         let x1u = x1 as usize;
         for y in y0..=y1 {
-            let row = y as usize * self.w;
+            if y >= self.y_hi {
+                break;
+            }
+            if y < self.y_lo {
+                // Same accumulation as a full-frame render, so band edges stay bit-exact.
+                w0_row += e0_dy;
+                w1_row += e1_dy;
+                w2_row += e2_dy;
+                z_row += dz_dy;
+                continue;
+            }
+            let row = (y - self.y_lo) as usize * self.w;
             let z_slice = &mut self.zbuf[row + x0u..=row + x1u];
             let rgb_slice = &mut self.rgb[(row + x0u) * 3..(row + x1u + 1) * 3];
             let mut w0 = w0_row;
@@ -246,7 +375,7 @@ impl Framebuffer {
         let x1 = max_x.min(vp.2 - 1);
         let y0 = min_y.max(vp.1);
         let y1 = max_y.min(vp.3 - 1);
-        if x0 > x1 || y0 > y1 {
+        if x0 > x1 || y0 > y1 || y1 < self.y_lo || y0 >= self.y_hi {
             return;
         }
 
@@ -293,7 +422,21 @@ impl Framebuffer {
         let x0u = x0 as usize;
         let x1u = x1 as usize;
         for y in y0..=y1 {
-            let row = y as usize * self.w;
+            if y >= self.y_hi {
+                break;
+            }
+            if y < self.y_lo {
+                // Same accumulation as a full-frame render, so band edges stay bit-exact.
+                w0_row += e0_dy;
+                w1_row += e1_dy;
+                w2_row += e2_dy;
+                z_row += dz_dy;
+                r_row += dr_dy;
+                g_row += dg_dy;
+                b_row += db_dy;
+                continue;
+            }
+            let row = (y - self.y_lo) as usize * self.w;
             let z_slice = &mut self.zbuf[row + x0u..=row + x1u];
             let rgb_slice = &mut self.rgb[(row + x0u) * 3..(row + x1u + 1) * 3];
             let mut w0 = w0_row;
@@ -367,7 +510,7 @@ impl Framebuffer {
         let x1 = max_x.min(vp.2 - 1);
         let y0 = min_y.max(vp.1);
         let y1 = max_y.min(vp.3 - 1);
-        if x0 > x1 || y0 > y1 {
+        if x0 > x1 || y0 > y1 || y1 < self.y_lo || y0 >= self.y_hi {
             return;
         }
 
@@ -414,7 +557,21 @@ impl Framebuffer {
         let x0u = x0 as usize;
         let x1u = x1 as usize;
         for y in y0..=y1 {
-            let row = y as usize * self.w;
+            if y >= self.y_hi {
+                break;
+            }
+            if y < self.y_lo {
+                // Same accumulation as a full-frame render, so band edges stay bit-exact.
+                w0_row += e0_dy;
+                w1_row += e1_dy;
+                w2_row += e2_dy;
+                z_row += dz_dy;
+                r_row += dr_dy;
+                g_row += dg_dy;
+                b_row += db_dy;
+                continue;
+            }
+            let row = (y - self.y_lo) as usize * self.w;
             let z_slice = &self.zbuf[row + x0u..=row + x1u];
             let rgb_slice = &mut self.rgb[(row + x0u) * 3..(row + x1u + 1) * 3];
             let mut w0 = w0_row;
@@ -477,11 +634,11 @@ impl Framebuffer {
             let t = s as f32 * inv;
             let x = (p0[0] + dx * t).round() as i32;
             let y = (p0[1] + dy * t).round() as i32;
-            if x < vp.0 || x >= vp.2 || y < vp.1 || y >= vp.3 {
+            if x < vp.0 || x >= vp.2 || y < vp.1 || y >= vp.3 || y < self.y_lo || y >= self.y_hi {
                 continue;
             }
             let z = p0[2] + (p1[2] - p0[2]) * t - 0.0025;
-            let pi = y as usize * self.w + x as usize;
+            let pi = (y - self.y_lo) as usize * self.w + x as usize;
             if z <= self.zbuf[pi] + 0.001 {
                 let ci = pi * 3;
                 // Crisp dark blend
@@ -702,9 +859,10 @@ fn render_views_to_png(
     // Reusable per-view projected vertex buffer (each vertex projected ONCE per view)
     let mut proj_verts: Vec<[f32; 3]> = vec![[0.0; 3]; mesh.verts.len()];
 
+    let bands = render_band_count(size * size);
     RENDER_POOL.with(|pool| {
         let mut fb = pool.borrow_mut();
-        fb.reset(size, size);
+        fb.reset(size, size, bands);
 
         for (label, cam, vp) in views {
             let vpw = (vp.2 - vp.0) as f64;
@@ -742,6 +900,9 @@ fn render_views_to_png(
                 ((cy + half_v).ceil() as i32 + 2).min(vp.3),
             );
 
+            // Shade every triangle once per view; each band then replays the same commands in the
+            // same order, which keeps banded output identical to a single-band render.
+            let mut opaque: Vec<DrawCmd> = Vec::with_capacity(tris.len());
             let mut translucent_indices: Vec<(f32, usize)> = Vec::new();
             for (ti, t) in tris.iter().enumerate() {
                 // Backface cull on outward-wound solids unless double_sided (cam.fwd points into scene)
@@ -771,15 +932,10 @@ fn render_views_to_png(
                             ((t.base[2] * lum + t.emissive[2]) * 255.0).clamp(0.0, 255.0),
                         ]
                     };
-                    fb.raster_tri_gouraud(
-                        p0,
-                        p1,
-                        p2,
-                        shade(t.corner_n[0]),
-                        shade(t.corner_n[1]),
-                        shade(t.corner_n[2]),
-                        *vp,
-                    );
+                    opaque.push(DrawCmd::Gouraud(
+                        [p0, p1, p2],
+                        [shade(t.corner_n[0]), shade(t.corner_n[1]), shade(t.corner_n[2])],
+                    ));
                 } else {
                     let n = t.face_n * flip;
                     let ndotk = n.dot(key_dir).abs();
@@ -791,19 +947,12 @@ fn render_views_to_png(
                         ((t.base[1] * lum + t.emissive[1]) * 255.0).clamp(0.0, 255.0) as u8,
                         ((t.base[2] * lum + t.emissive[2]) * 255.0).clamp(0.0, 255.0) as u8,
                     ];
-                    fb.raster_tri(p0, p1, p2, col, *vp);
+                    opaque.push(DrawCmd::Flat([p0, p1, p2], col));
                 }
             }
 
-            // Crisp dark feature edges on opaque geometry
-            for &(a, b) in &feature_edges {
-                fb.draw_line_z(proj_verts[a], proj_verts[b], [32, 42, 58], *vp);
-            }
-
-            // Fast branchless 3x3 depth-discontinuity silhouette & screen-space cavity AO pass
-            apply_ssao_and_silhouettes(&mut fb, ssao_vp);
-
-            // Back-to-front alpha-blended translucent pass (tested against opaque zbuf)
+            // Back-to-front alpha-blended translucent commands (sorted once, shared by all bands)
+            let mut blended: Vec<BlendCmd> = Vec::with_capacity(translucent_indices.len());
             if !translucent_indices.is_empty() {
                 translucent_indices.sort_unstable_by(|a, b| {
                     b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
@@ -833,19 +982,47 @@ fn render_views_to_png(
                         let c = shade(t.face_n);
                         (c, c, c)
                     };
-                    fb.raster_tri_blend(p0, p1, p2, c0, c1, c2, t.alpha, *vp);
+                    blended.push(BlendCmd { p: [p0, p1, p2], c: [c0, c1, c2], alpha: t.alpha });
                 }
             }
 
-            fb.draw_label(vp.0 + 8, vp.1 + 8, label);
+            let view_rows = (vp.1, vp.3);
+            // Pass 1: opaque triangles, then crisp dark feature edges z-tested against them.
+            for_each_band(&mut fb, view_rows, bands, |band| {
+                for cmd in &opaque {
+                    match cmd {
+                        DrawCmd::Flat(p, col) => band.raster_tri(p[0], p[1], p[2], *col, *vp),
+                        DrawCmd::Gouraud(p, c) => band.raster_tri_gouraud(p[0], p[1], p[2], c[0], c[1], c[2], *vp),
+                    }
+                }
+                for &(a, b) in &feature_edges {
+                    band.draw_line_z(proj_verts[a], proj_verts[b], [32, 42, 58], *vp);
+                }
+            });
+
+            // Pass 2: fast branchless 3x3 depth-discontinuity silhouette & screen-space cavity AO.
+            // It reads depth from neighbouring rows, so it runs only after every band finished pass 1.
+            apply_ssao_and_silhouettes(&mut fb, ssao_vp, bands);
+
+            // Pass 3: translucent triangles, tested against the finished opaque depth.
+            if !blended.is_empty() {
+                for_each_band(&mut fb, view_rows, bands, |band| {
+                    for b in &blended {
+                        band.raster_tri_blend(b.p[0], b.p[1], b.p[2], b.c[0], b.c[1], b.c[2], b.alpha, *vp);
+                    }
+                });
+            }
+
+            fb.full_band().draw_label(vp.0 + 8, vp.1 + 8, label);
         }
 
         if draw_crosshairs {
+            let mut band = fb.full_band();
             for x in 0..size as i32 {
-                fb.set_px(x, half as i32, 196, 204, 218);
+                band.set_px(x, half as i32, 196, 204, 218);
             }
             for y in 0..size as i32 {
-                fb.set_px(half as i32, y, 196, 204, 218);
+                band.set_px(half as i32, y, 196, 204, 218);
             }
         }
 
@@ -939,7 +1116,9 @@ pub fn render_view_png(mesh: &PolyMesh, path: &Path, size: usize, view: &str) ->
 }
 
 /// Fast branchless screen-space ambient occlusion (cavity darkening) + outer/step depth silhouette pass.
-fn apply_ssao_and_silhouettes(fb: &mut Framebuffer, vp: (i32, i32, i32, i32)) {
+/// Each output row reads depth from rows y-1..=y+1 and writes only its own color row, so rows
+/// are split into `bands` parallel chunks.
+fn apply_ssao_and_silhouettes(fb: &mut Framebuffer, vp: (i32, i32, i32, i32), bands: usize) {
     let x0 = (vp.0 + 1).max(1) as usize;
     let x1 = (vp.2 - 1).min(fb.w as i32 - 1) as usize;
     let y0 = (vp.1 + 1).max(1) as usize;
@@ -949,11 +1128,32 @@ fn apply_ssao_and_silhouettes(fb: &mut Framebuffer, vp: (i32, i32, i32, i32)) {
     }
     let w = fb.w;
     let zbuf = &fb.zbuf;
-    for y in y0..y1 {
+    let rgb = &mut fb.rgb[y0 * w * 3..y1 * w * 3];
+    #[cfg(target_arch = "wasm32")]
+    let bands = 1;
+    let bands = bands.clamp(1, y1 - y0);
+    if bands == 1 {
+        ssao_rows(zbuf, w, x0, x1, y0, rgb);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let per = (y1 - y0).div_ceil(bands);
+        std::thread::scope(|scope| {
+            for (i, chunk) in rgb.chunks_mut(per * w * 3).enumerate() {
+                scope.spawn(move || ssao_rows(zbuf, w, x0, x1, y0 + i * per, chunk));
+            }
+        });
+    }
+}
+
+/// SSAO/silhouette for the color rows in `rgb` (starting at frame row `y_start`, columns `x0..x1`).
+fn ssao_rows(zbuf: &[f32], w: usize, x0: usize, x1: usize, y_start: usize, rgb: &mut [u8]) {
+    for (k, rgb_row) in rgb.chunks_exact_mut(w * 3).enumerate() {
+        let y = y_start + k;
         let prev = &zbuf[(y - 1) * w..y * w];
         let cur = &zbuf[y * w..(y + 1) * w];
         let next = &zbuf[(y + 1) * w..(y + 2) * w];
-        let rgb_row = &mut fb.rgb[y * w * 3..(y + 1) * w * 3];
         for x in x0..x1 {
             let z = cur[x];
             if z > 1.5 {
@@ -1543,4 +1743,52 @@ fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
         crc = CRC32_TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
     !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::Material;
+    use crate::primitives::{make_box, make_sphere};
+
+    /// Flat-shaded opaque box plus a smooth translucent sphere: exercises the flat, Gouraud and
+    /// alpha-blended rasterizers, feature edges and the SSAO pass.
+    fn mixed_mesh() -> PolyMesh {
+        let mut mesh = make_box(2.0, 2.0, 0.4, 1);
+        let mut ball = make_sphere(0.7, 24, 12, 2);
+        ball.translate(Vec3::new(0.3, 0.2, 0.6));
+        let first_ball_face = mesh.faces.len();
+        mesh.append_mesh(&ball);
+        mesh.materials = vec![
+            Material::default(),
+            Material {
+                color: [0.6, 0.8, 1.0, 0.4],
+                ..Material::default()
+            },
+        ];
+        for f in &mut mesh.faces[first_ball_face..] {
+            f.mat_id = 1;
+        }
+        mesh.smooth_angle_deg = Some(35.0);
+        mesh
+    }
+
+    fn render_with_bands(mesh: &PolyMesh, size: usize, view: &str, bands: usize) -> Vec<u8> {
+        TEST_RENDER_BANDS.with(|c| c.set(Some(bands)));
+        let png = render_view_png_bytes(mesh, size, view);
+        TEST_RENDER_BANDS.with(|c| c.set(None));
+        png.expect("render")
+    }
+
+    #[test]
+    fn banded_render_is_byte_identical_to_single_band() {
+        let mesh = mixed_mesh();
+        for view in ["quad", "iso", "top"] {
+            let single = render_with_bands(&mesh, 301, view, 1);
+            for bands in [2, 3, 7, 16] {
+                let banded = render_with_bands(&mesh, 301, view, bands);
+                assert!(banded == single, "{view}: {bands} bands differ from a single-band render");
+            }
+        }
+    }
 }
