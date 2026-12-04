@@ -36,6 +36,12 @@ enum Tok {
     Minus,
     Star,
     Slash,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    EqEq,
+    Ne,
     Newline,
     Eof,
 }
@@ -57,6 +63,12 @@ impl Tok {
             Tok::Minus => "'-'".into(),
             Tok::Star => "'*'".into(),
             Tok::Slash => "'/'".into(),
+            Tok::Lt => "'<'".into(),
+            Tok::Le => "'<='".into(),
+            Tok::Gt => "'>'".into(),
+            Tok::Ge => "'>='".into(),
+            Tok::EqEq => "'=='".into(),
+            Tok::Ne => "'!='".into(),
             Tok::Newline => "end of line".into(),
             Tok::Eof => "end of input".into(),
         }
@@ -120,7 +132,13 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
             '[' => { depth += 1; out.push((Tok::LBracket, line)); i += 1; }
             ']' => { depth -= 1; out.push((Tok::RBracket, line)); i += 1; }
             ',' => { out.push((Tok::Comma, line)); i += 1; }
+            '=' if chars.get(i + 1) == Some(&'=') => { out.push((Tok::EqEq, line)); i += 2; }
             '=' => { out.push((Tok::Eq, line)); i += 1; }
+            '!' if chars.get(i + 1) == Some(&'=') => { out.push((Tok::Ne, line)); i += 2; }
+            '<' if chars.get(i + 1) == Some(&'=') => { out.push((Tok::Le, line)); i += 2; }
+            '<' => { out.push((Tok::Lt, line)); i += 1; }
+            '>' if chars.get(i + 1) == Some(&'=') => { out.push((Tok::Ge, line)); i += 2; }
+            '>' => { out.push((Tok::Gt, line)); i += 1; }
             '|' => { out.push((Tok::Pipe, line)); i += 1; }
             '+' => { out.push((Tok::Plus, line)); i += 1; }
             '-' => { out.push((Tok::Minus, line)); i += 1; }
@@ -467,7 +485,7 @@ fn is_bare_selector_kw(id: &str) -> bool {
 fn is_builtin_name(name: &str) -> bool {
     CALL_NAMES.contains(&name)
         || PIPE_OP_NAMES.contains(&name)
-        || matches!(name, "def" | "for" | "in" | "range")
+        || matches!(name, "def" | "for" | "in" | "range" | "assert")
         || is_reserved_constant(name)
 }
 
@@ -629,6 +647,12 @@ impl<'a> Parser<'a> {
         {
             return self.parse_def_stmt();
         }
+        // Check `assert lhs <op> rhs [, "message"]`
+        if matches!(self.peek(), Tok::Ident(s) if s == "assert")
+            && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Eq))
+        {
+            return self.parse_assert_stmt();
+        }
         // Check `ID = expr`
         if let Tok::Ident(name) = self.peek().clone() {
             if self.pos + 1 < self.toks.len() && matches!(self.toks[self.pos + 1].0, Tok::Eq) {
@@ -692,6 +716,88 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(())
+    }
+
+    /// `assert lhs <op> rhs [, "message"]`: compares two number expressions and
+    /// fails the script (rolling it back like any other eval error) when false.
+    fn parse_assert_stmt(&mut self) -> Result<(), String> {
+        let line = self.line();
+        self.bump(); // 'assert'
+        let lhs_start = self.pos;
+        let lhs = self.parse_pipe()?;
+        let lhs_end = self.pos;
+        let op = self.bump();
+        if !matches!(op, Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::EqEq | Tok::Ne) {
+            return Err(format!(
+                "line {line}: assert expects a comparison (< <= > >= == !=), got {}",
+                op.describe()
+            ));
+        }
+        let rhs_start = self.pos;
+        let rhs = self.parse_pipe()?;
+        let rhs_end = self.pos;
+        let message = if matches!(self.peek(), Tok::Comma) {
+            self.bump();
+            match self.bump() {
+                Tok::Str(m) => Some(m),
+                other => {
+                    return Err(format!(
+                        "line {line}: assert message must be a string, got {}",
+                        other.describe()
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        if !matches!(self.peek(), Tok::Newline | Tok::Eof) {
+            return Err(format!(
+                "line {line}: unexpected {} after assert",
+                self.peek().describe()
+            ));
+        }
+        let ctx = format!("line {line}: assert");
+        let a = lhs.as_num(&ctx)?;
+        let b = rhs.as_num(&ctx)?;
+        let ok = match op {
+            Tok::Lt => a < b,
+            Tok::Le => a <= b,
+            Tok::Gt => a > b,
+            Tok::Ge => a >= b,
+            Tok::EqEq => a == b,
+            _ => a != b,
+        };
+        if ok {
+            return Ok(());
+        }
+        let text = format!(
+            "{} {} {}",
+            self.source_text(lhs_start, lhs_end),
+            op.describe().trim_matches('\''),
+            self.source_text(rhs_start, rhs_end)
+        );
+        let msg = message.map(|m| format!(": {m}")).unwrap_or_default();
+        Err(format!("line {line}: assert failed{msg}: {text} (left {a}, right {b})"))
+    }
+
+    /// Rebuild a compact source snippet from tokens `[start, end)` for diagnostics.
+    fn source_text(&self, start: usize, end: usize) -> String {
+        let mut out = String::new();
+        for (tok, _) in &self.toks[start..end.min(self.toks.len())] {
+            let piece = match tok {
+                Tok::Ident(s) => s.clone(),
+                Tok::Num(n) => n.to_string(),
+                Tok::Str(s) => format!("\"{s}\""),
+                Tok::Comma => ", ".into(),
+                Tok::Newline | Tok::Eof => continue,
+                Tok::LParen | Tok::RParen | Tok::LBracket | Tok::RBracket => {
+                    tok.describe().trim_matches('\'').to_string()
+                }
+                other => format!(" {} ", other.describe().trim_matches('\'')),
+            };
+            out.push_str(&piece);
+        }
+        out
     }
 
     fn parse_def_stmt(&mut self) -> Result<(), String> {

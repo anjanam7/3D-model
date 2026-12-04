@@ -79,6 +79,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b),metallic=,roughness=) color(r,g,b) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z)
+assert expr <|<=|>|>=|==|!= expr[,"msg"] (fails + rolls back)
 Topics: deform|curves|uv|remesh|scene"#;
 
 /// Progressive on-demand domain specs (loaded only when requested).
