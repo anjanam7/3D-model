@@ -177,6 +177,28 @@ fn oversized_texture_headers_are_rejected_before_decoding() {
 }
 
 #[test]
+fn textured_material_without_base_color_factor_imports_white() {
+    let glb = write_glb_bytes(&textured_sphere(), true).unwrap();
+    let jl = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let mut doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jl]).unwrap();
+    doc["materials"][0]["pbrMetallicRoughness"].as_object_mut().unwrap().remove("baseColorFactor");
+    let mut json = doc.to_string().into_bytes();
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    let bin = &glb[20 + jl..];
+    let mut out = Vec::new();
+    out.extend_from_slice(&glb[..8]);
+    out.extend_from_slice(&((12 + 8 + json.len() + bin.len()) as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    out.extend_from_slice(bin);
+    let back = read_glb_bytes(&out).unwrap();
+    assert_eq!(back.materials[0].color, [1.0; 4], "a missing factor must not tint the texture");
+}
+
+#[test]
 fn paint_by_box_and_uv_copies_materials_and_survives_export() {
     use forma_core::PaintSelect;
     let mut m = textured_sphere();

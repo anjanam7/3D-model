@@ -709,7 +709,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                                 a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
                             ])
                         })
-                        .unwrap_or([0.72, 0.75, 0.80, 1.0]);
+                        // glTF's default factor is white; keep it so a texture is not tinted.
+                        .unwrap_or(if pbr.and_then(|p| p.get("baseColorTexture")).is_some() { [1.0; 4] } else { [0.72, 0.75, 0.80, 1.0] });
                     let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                     let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
                     let emissive = mval
