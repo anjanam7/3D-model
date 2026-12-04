@@ -330,6 +330,12 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "eval", arguments: { code: "p1 = p1 | bevel(vertical, 0.1)", strict: true } } },
     { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "export", arguments: { paths: [mcpGlb, mcpPng], size: 256, view: "front" } } },
     { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "inspect", arguments: { lint: true } } },
+    {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: { name: "eval", arguments: { code: "tiny = box(0.012,0.01,0.008)", out: [join(tmp, "tiny.glb")] } },
+    },
   ];
   const mcpResponses = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(ROOT, "bin", "forma-mcp.mjs"), "--log", mcpLog], {
@@ -348,7 +354,7 @@ section(flange, 0.0)
     child.stdin.end();
   });
 
-  assert.equal(mcpResponses.length, 9);
+  assert.equal(mcpResponses.length, requests.length);
   assert.equal(mcpResponses[1].result.tools.length, 4);
   for (let i = 2; i < mcpResponses.length; i++) {
     assert.equal(
@@ -380,9 +386,10 @@ section(flange, 0.0)
   // Verify MCP inspect({ lint: true }) reports clean lint
   const lintText = mcpResponses[8].result.content[0].text;
   assert.ok(lintText.includes("OK lint: 0 findings"), lintText);
+  assert.match(mcpResponses[9].result.content[0].text, /OK exported [^\n]+ vol=9\.60e-7/);
   // Verify JSONL session journal
   const journal = readFileSync(mcpLog, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.equal(journal.length, 7);
+  assert.equal(journal.length, 8);
   assert.equal(journal[0].rec, "r1");
   assert.equal(journal[4].stale_render, true);
   assert.equal(journal[5].stale_render, false);
