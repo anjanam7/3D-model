@@ -282,6 +282,72 @@ fn test_chained_top_and_bottom_rim_bevel_matches_outer_rim() {
 }
 
 #[test]
+fn test_studio_preview_uses_metallic_roughness_and_smooth_normals() {
+    use forma_core::render::{render_quad_png_bytes, render_view_png_bytes};
+
+    let mut sphere = forma_core::primitives::make_sphere(1.0, 32, 16, 1);
+    sphere.assign_material(
+        forma_core::Material {
+            name: "copper".into(),
+            color: [0.83, 0.44, 0.23, 1.0],
+            metallic: 1.0,
+            roughness: 0.12,
+            ..Default::default()
+        },
+        None,
+    );
+    let material = sphere.faces[0].mat_id as usize;
+    let polished = render_quad_png_bytes(&sphere, 256).unwrap();
+
+    // Respect explicit flat shading (smooth_angle_deg = 0) vs default crease-aware smooth shading.
+    let mut flat_sphere = sphere.clone();
+    flat_sphere.smooth_angle_deg = Some(0.0);
+    let flat_polished = render_quad_png_bytes(&flat_sphere, 256).unwrap();
+    assert!(
+        polished != flat_polished,
+        "smooth normal interpolation should differ from explicit flat shading on curved surfaces"
+    );
+
+    sphere.materials[material].roughness = 0.75;
+    let rough = render_quad_png_bytes(&sphere, 256).unwrap();
+    assert!(polished != rough, "roughness should affect the studio PNG");
+
+    sphere.materials[material].metallic = 0.0;
+    let dielectric = render_quad_png_bytes(&sphere, 256).unwrap();
+    assert!(rough != dielectric, "metallicity should affect the studio PNG");
+
+    // Verify single-view rendering shares the same material shading pipeline.
+    let dielectric_front = render_view_png_bytes(&sphere, 256, "front").unwrap();
+    sphere.materials[material].metallic = 1.0;
+    let metallic_front = render_view_png_bytes(&sphere, 256, "front").unwrap();
+    assert!(
+        dielectric_front != metallic_front,
+        "single-view renders should also reflect material metallic/roughness"
+    );
+
+    // Verify emissive radiance and translucent/transmissive materials stay compatible with Studio PBR.
+    let mut glowing = sphere.clone();
+    glowing.materials[material].emissive = [1.0, 0.75, 0.35];
+    glowing.materials[material].emissive_strength = 2.0;
+    let emissive_front = render_view_png_bytes(&glowing, 256, "front").unwrap();
+    assert!(
+        emissive_front != metallic_front,
+        "emissive radiance should affect the studio PNG"
+    );
+
+    let mut glass = sphere.clone();
+    glass.materials[material].metallic = 0.0;
+    glass.materials[material].roughness = 0.08;
+    glass.materials[material].transmission = 0.85;
+    glass.materials[material].ior = 1.5;
+    let glass_front = render_view_png_bytes(&glass, 256, "front").unwrap();
+    assert!(
+        glass_front != dielectric_front && glass_front.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "transmissive/translucent materials should blend cleanly through the PBR preview pass"
+    );
+}
+
+#[test]
 fn test_pbr_materials_spatial_queries_and_headless_png_renderer() {
     let mut s = Scene::new();
     s.add_box("flange", 4.0, 2.0, 0.4, Vec3::ZERO).unwrap();
