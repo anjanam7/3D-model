@@ -149,7 +149,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - MCP `export(path=\"x.png\", size=720, view=\"ortho yaw=45 pitch=55 ground=0.62,0.55,0.45 clip=Walk t=0.5 in_place\")` — one camera instead of the 4-view sheet\n\
              - view keys: `ortho|persp`, `yaw`, `pitch`, `fov`, `fit`, `ortho-scale`, `target=x,y,z`, `sun=x,y,z|camera-left`, `sun-color`, `sun-strength`, `sun-angle`, `sky`, `sky-strength`, `ground=r,g,b|none`, `ground-z`, `ss=1..4`, `exposure`, `shadows=false`; rigged parts: `clip=NAME`, `t=SECONDS`, `in_place`\n\
              - CLI: the same keys as flags (`--yaw 45`), plus `--turntable spin.mp4 --frames 120`, `--clip-list`, `--anim walk.mp4 --clip Walk --loops 4 --in-place`\n\
-             - `load()` keeps glTF skins, joints and TRS clips; `move/scale/rot/decimate` keep the rig; `.glb` export writes it back"
+             - `load()` keeps glTF skins, joints and TRS clips; `move/scale/rot/decimate` keep the rig; `.glb` export writes it back\n\
+             - `reweight(joint=\"RightForeArm\", box=[(x0,y0,z0),(x1,y1,z1)], amount=1)` — bind the vertices in the box (bind pose) to one joint (`prefix:` optional)"
         ),
         other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, render)")),
     }

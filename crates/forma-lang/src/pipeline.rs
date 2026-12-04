@@ -438,7 +438,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
     "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
-    "solidify", "deform", "unwrap", "uv", "remesh", "bisect", "textures", "paint", "lit", "group",
+    "solidify", "deform", "unwrap", "uv", "remesh", "bisect", "textures", "paint", "lit", "reweight", "group",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -576,6 +576,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "textures" | "tex" => &["max", "format", "quality", "q"],
         "paint" => &["color", "emissive", "strength", "box", "uv", "faces", "tag"],
         "lit" => &["metallic", "roughness"],
+        "reweight" => &["joint", "box", "amount"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
         "unwrap" | "uv" => &["angle", "margin"],
@@ -1638,7 +1639,7 @@ impl<'a> Parser<'a> {
             | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate" | "rot"
             | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
-            | "mat" | "material" | "color" | "paint" | "lit"
+            | "mat" | "material" | "color" | "paint" | "lit" | "reweight"
             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "remesh" | "bisect" | "textures" => {
                 if pos.is_empty() {
@@ -2409,6 +2410,14 @@ impl<'a> Parser<'a> {
                 if n == 0 {
                     return Err(format!("{ctx}: the selection matched no faces"));
                 }
+                Ok(mesh)
+            }
+            "reweight" => {
+                let joint = kw.get("joint").or_else(|| pos.first()).ok_or(format!("{ctx}: missing joint=\"name\""))?.as_str(&ctx)?.to_string();
+                let pts = kw.get("box").ok_or(format!("{ctx}: missing box=[(x0,y0,z0), (x1,y1,z1)]"))?.as_vec3_list(&ctx)?;
+                let [a, b] = pts[..] else { return Err(format!("{ctx}: box expects [(x0,y0,z0), (x1,y1,z1)]")) };
+                let amount = kw.get("amount").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0) as f32;
+                forma_core::skin::reweight(&mut mesh, a.min(b), a.max(b), &joint, amount).map_err(|e| format!("{ctx}: {e}"))?;
                 Ok(mesh)
             }
             "lit" => {

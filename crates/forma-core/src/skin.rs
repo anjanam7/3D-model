@@ -276,6 +276,34 @@ fn slerp(a: [f64; 4], b: [f64; 4], u: f64) -> [f64; 4] {
 }
 
 impl Rig {
+    /// Joint-table entries bound to the node called `name`: the exact name, else the one node whose
+    /// name matches ignoring case and any `prefix:` (so `RightForeArm` finds `mixamorig:RightForeArm`).
+    pub fn joint_entries(&self, name: &str) -> Result<Vec<usize>, String> {
+        let bare = |s: &str| s.rsplit(':').next().unwrap_or(s).to_lowercase();
+        let jointed: Vec<usize> = {
+            let mut v: Vec<usize> = self.joints.iter().map(|j| j.0).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let node = match jointed.iter().copied().find(|&n| self.nodes[n].name == name) {
+            Some(n) => n,
+            None => {
+                let hits: Vec<usize> = jointed.iter().copied().filter(|&n| bare(&self.nodes[n].name) == bare(name)).collect();
+                match hits[..] {
+                    [n] => n,
+                    [] => {
+                        let mut names: Vec<&str> = jointed.iter().map(|&n| self.nodes[n].name.as_str()).collect();
+                        names.truncate(40);
+                        return Err(format!("no joint named '{name}' (joints: {})", names.join(", ")));
+                    }
+                    _ => return Err(format!("'{name}' matches several joints; give the full name")),
+                }
+            }
+        };
+        Ok((0..self.joints.len()).filter(|&j| self.joints[j].0 == node).collect())
+    }
+
     /// Index of the clip named `name` (exact, then case-insensitive substring).
     pub fn clip_index(&self, name: &str) -> Option<usize> {
         self.clips.iter().position(|c| c.name == name).or_else(|| {
@@ -401,6 +429,37 @@ impl Skin {
         let g = self.rig.globals(clip, t);
         g.get(node).map(|m| mat_point(&mat_mul(&self.root, m), Vec3::ZERO))
     }
+}
+
+/// Bind the vertices inside the box `lo..hi` (the mesh's own, bind-pose coordinates) to joint
+/// `name`: `amount` 1 binds them wholly to it, smaller values blend from their current weights.
+/// Fixes skin artefacts such as a bag binding a forearm to the hip. Returns the vertices changed.
+pub fn reweight(mesh: &mut PolyMesh, lo: Vec3, hi: Vec3, name: &str, amount: f32) -> Result<usize, String> {
+    let n_verts = mesh.verts.len();
+    let skin = mesh.skin.as_mut().ok_or("the part has no skin (load a rigged .glb)")?;
+    if skin.joints.len() != n_verts {
+        return Err("the skin does not match the mesh".into());
+    }
+    let entries = skin.rig.joint_entries(name)?;
+    let t = amount.clamp(0.0, 1.0);
+    let mut n = 0;
+    for (vi, p) in mesh.verts.iter().enumerate() {
+        if p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z {
+            continue;
+        }
+        let cur = (skin.joints[vi], skin.weights[vi]);
+        // With one joint entry per node (one skinned instance) this is that entry; otherwise prefer
+        // the entry the vertex already uses, so it keeps its instance's bind matrix.
+        let e = entries.iter().copied().find(|&e| (0..4).any(|k| cur.0[k] as usize == e && cur.1[k] > 0.0)).unwrap_or(entries[0]);
+        let (j, w) = blend_influences(cur, ([e as u16, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]), t);
+        skin.joints[vi] = j;
+        skin.weights[vi] = w;
+        n += 1;
+    }
+    if n == 0 {
+        return Err("the box contains no vertices".into());
+    }
+    Ok(n)
 }
 
 /// Merge two influence sets with weights `1 - t` and `t`, keep the strongest four, renormalise.

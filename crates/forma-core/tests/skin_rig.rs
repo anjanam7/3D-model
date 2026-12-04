@@ -274,3 +274,37 @@ fn scene_export_keeps_every_parts_textures_skin_and_clips() {
     assert!((posed_back.verts[vi] - Vec3::new(1.0, -0.5, 1.5)).len() < 1e-6);
 }
 
+#[test]
+fn reweight_binds_a_region_to_one_joint() {
+    use forma_core::skin::reweight;
+    let m0 = read_glb_bytes(&rigged_bar()).unwrap();
+    let top = nearest(&m0, Vec3::new(0.5, -0.5, 2.0));
+    let mid = nearest(&m0, Vec3::new(0.5, -0.5, 1.0));
+    let (lo, hi) = (Vec3::new(-1.0, -1.0, 1.9), Vec3::new(1.0, 1.0, 2.1));
+
+    // The top ring follows the spine; bound wholly to the hips it only translates (+2 x at t=1).
+    let mut m = m0.clone();
+    assert_eq!(reweight(&mut m, lo, hi, "hips", 1.0).unwrap(), 4, "case and prefix are optional");
+    let p = posed(&m, Some(0), 1.0, false).unwrap();
+    assert!((p.verts[top] - Vec3::new(2.5, -0.5, 2.0)).len() < 1e-6, "{:?}", p.verts[top]);
+    let before = posed(&m0, Some(0), 1.0, false).unwrap();
+    assert!((p.verts[mid] - before.verts[mid]).len() < 1e-12, "vertices outside the box keep their weights");
+    assert!(max_dist(&posed(&m, None, 0.0, false).unwrap(), &m) < 1e-9, "bind pose unchanged");
+    // Survives export.
+    let back = read_glb_bytes(&forma_core::export::write_glb_bytes(&m, true).unwrap()).unwrap();
+    let q = posed(&back, Some(0), 1.0, false).unwrap();
+    assert!((q.verts[nearest(&back, Vec3::new(0.5, -0.5, 2.0))] - Vec3::new(2.5, -0.5, 2.0)).len() < 1e-5);
+
+    // amount < 1 blends: the top ring was Spine 1.0, half way it is Hips 0.5 + Spine 0.5.
+    let mut h = m0.clone();
+    reweight(&mut h, lo, hi, "Hips", 0.5).unwrap();
+    let s = h.skin.as_ref().unwrap();
+    let w: f32 = s.weights[top].iter().sum();
+    assert!((w - 1.0).abs() < 1e-6 && s.weights[top].iter().filter(|&&x| (x - 0.5).abs() < 1e-6).count() == 2, "{:?}", s.weights[top]);
+
+    let mut e = m0;
+    assert!(reweight(&mut e, lo, hi, "Neck", 1.0).unwrap_err().contains("Hips, Spine"), "lists the joints");
+    assert!(reweight(&mut e, Vec3::splat(5.0), Vec3::splat(6.0), "Hips", 1.0).is_err(), "empty box");
+    let mut plain = forma_core::primitives::make_box(1.0, 1.0, 1.0, 1);
+    assert!(reweight(&mut plain, lo, hi, "Hips", 1.0).unwrap_err().contains("no skin"));
+}
