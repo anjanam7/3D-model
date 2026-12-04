@@ -107,7 +107,7 @@ fn max_dist(a: &PolyMesh, b: &PolyMesh) -> f64 {
 
 /// Stored vertex nearest a forma-space point.
 fn nearest(m: &PolyMesh, p: Vec3) -> usize {
-    (0..m.verts.len()).min_by(|&a, &b| (m.verts[a] - p).len().total_cmp(&(m.verts[b] - p).len())).unwrap()
+    (0..m.verts.len()).min_by(|&a, &b| (m.verts[a] - p).len().total_cmp(&(m.verts[b] - p).len())).expect("the mesh has vertices")
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn scene_export_keeps_every_parts_textures_skin_and_clips() {
     forma_core::uv::unwrap_lscm(&mut ball, 45.0, 0.01).unwrap();
     let px = forma_core::texture::Rgba { w: 4, h: 4, px: vec![200; 64] };
     let tex = Texture { name: "t".into(), mime: "image/png".into(), data: Arc::new(forma_core::texture::encode(&px, "image/png", 90.0).unwrap()) };
-    ball.assign_material(Material { name: "glow".into(), emissive: [2.0, 1.0, 0.5], base_color_tex: Some(tex), ..Default::default() }, None);
+    ball.assign_material(Material { name: "glow".into(), emissive: [1.0, 0.5, 0.25], emissive_strength: 2.0, base_color_tex: Some(tex), ..Default::default() }, None);
     ball.translate(Vec3::new(3.0, 0.0, 0.0));
     let ball = Arc::new(ball);
     let glb = forma_core::export::write_scene_glb_bytes(&[("bar", &bar, [0.0; 3]), ("ball", &ball, [0.0; 3]), ("ball2", &ball, [0.0, 2.0, 0.0])], true).unwrap();
@@ -259,7 +259,10 @@ fn scene_export_keeps_every_parts_textures_skin_and_clips() {
     let back = read_glb_bytes(&glb).unwrap();
     let tris = |m: &PolyMesh| (0..m.faces.len()).map(|f| m.triangulate_face(f).len()).sum::<usize>();
     assert_eq!(tris(&back), tris(&bar) + 2 * tris(&ball));
-    assert!(back.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+    // The textured balls keep their UVs; the bar has none, and none are invented for it.
+    let with_uvs: Vec<_> = back.faces.iter().filter(|f| !f.uvs.is_empty()).collect();
+    assert_eq!(with_uvs.len(), 2 * tris(&ball));
+    assert!(with_uvs.iter().all(|f| f.uvs.len() == f.verts.len()));
     assert!(back.materials.iter().any(|m| m.base_color_tex.is_some() && m.emissive[0] > 0.9));
     let skin = back.skin.as_ref().expect("the bar's skin survives the scene export");
     assert_eq!(skin.rig.clip_index("Bend"), Some(0));
@@ -270,3 +273,4 @@ fn scene_export_keeps_every_parts_textures_skin_and_clips() {
     let vi = nearest(&back, Vec3::new(0.5, -0.5, 2.0));
     assert!((posed_back.verts[vi] - Vec3::new(1.0, -0.5, 1.5)).len() < 1e-6);
 }
+

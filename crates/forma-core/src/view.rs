@@ -198,15 +198,16 @@ fn gather(meshes: &[&PolyMesh]) -> (Vec<Tri>, Vec<Mat>, Vec<String>) {
         let base_slot = mats.len();
         if m.materials.is_empty() {
             let d = crate::mesh::Material::default();
-            mats.push(Mat { base: [d.color[0] as f64, d.color[1] as f64, d.color[2] as f64], metallic: d.metallic as f64, roughness: d.roughness as f64, base_tex: None, emissive: [0.0; 3], emissive_tex: None });
+            mats.push(Mat { base: [0, 1, 2].map(|k| srgb_to_linear(d.color[k])), metallic: d.metallic as f64, roughness: d.roughness as f64, base_tex: None, emissive: [0.0; 3], emissive_tex: None });
         }
         for mat in &m.materials {
             mats.push(Mat {
-                base: [mat.color[0] as f64, mat.color[1] as f64, mat.color[2] as f64],
+                // Material colours are display sRGB; shade in linear light.
+                base: [0, 1, 2].map(|k| srgb_to_linear(mat.color[k])),
                 metallic: (mat.metallic as f64).clamp(0.0, 1.0),
                 roughness: (mat.roughness as f64).clamp(0.02, 1.0),
                 base_tex: tex(&mat.base_color_tex, &mut warnings),
-                emissive: [mat.emissive[0] as f64, mat.emissive[1] as f64, mat.emissive[2] as f64],
+                emissive: [0, 1, 2].map(|k| srgb_to_linear(mat.emissive[k]) * mat.emissive_strength.max(0.0) as f64),
                 emissive_tex: tex(&mat.emissive_tex, &mut warnings),
             });
         }

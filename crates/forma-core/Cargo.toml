@@ -2,6 +2,7 @@
 name = "forma-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
@@ -23,3 +24,6 @@ default = ["textures"]
 textures = ["dep:png", "dep:zune-jpeg", "dep:zune-core", "dep:image-webp", "dep:jpeg-encoder"]
 # Lossy WebP encoding via libwebp (C, native targets only).
 webp-lossy = ["textures", "dep:webp"]
+
+[lints]
+workspace = true

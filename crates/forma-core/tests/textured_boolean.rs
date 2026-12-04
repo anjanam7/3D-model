@@ -10,7 +10,7 @@ use forma_core::{Material, PolyMesh};
 /// A UV-unwrapped sphere with one material, as an import would give it (welded, UVs per corner).
 fn textured_sphere() -> PolyMesh {
     let mut m = forma_core::primitives::make_sphere(1.0, 32, 16, 1);
-    forma_core::uv::unwrap_lscm(&mut m, 45.0, 0.01).unwrap();
+    forma_core::uv::unwrap_lscm(&mut m, 45.0, 0.01).expect("unwrap the sphere");
     m.assign_material(Material { name: "skin".into(), ..Default::default() }, None);
     m
 }

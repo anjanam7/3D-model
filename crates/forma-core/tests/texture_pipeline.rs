@@ -22,10 +22,10 @@ fn checker(n: u32) -> Rgba {
 /// A UV-unwrapped sphere (has seams) with a PNG base texture and a WebP emissive texture.
 fn textured_sphere() -> PolyMesh {
     let mut m = forma_core::primitives::make_sphere(1.0, 32, 16, 1);
-    forma_core::uv::unwrap_lscm(&mut m, 45.0, 0.01).unwrap();
+    forma_core::uv::unwrap_lscm(&mut m, 45.0, 0.01).expect("unwrap the sphere");
     assert!(m.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
-    let base = Texture { name: "base".into(), mime: "image/png".into(), data: Arc::new(encode(&checker(64), "image/png", 90.0).unwrap()) };
-    let emit = Texture { name: "emit".into(), mime: "image/webp".into(), data: Arc::new(encode(&checker(64), "image/webp", 90.0).unwrap()) };
+    let base = Texture { name: "base".into(), mime: "image/png".into(), data: Arc::new(encode(&checker(64), "image/png", 90.0).expect("encode png")) };
+    let emit = Texture { name: "emit".into(), mime: "image/webp".into(), data: Arc::new(encode(&checker(64), "image/webp", 90.0).expect("encode webp")) };
     m.assign_material(
         Material { name: "painted".into(), emissive: [1.0, 0.8, 0.5], base_color_tex: Some(base), emissive_tex: Some(emit), ..Default::default() },
         None,
@@ -41,7 +41,8 @@ fn glb_round_trip_keeps_uvs_textures_and_emissive() {
     assert_eq!(back.faces.len(), tri_count);
     assert!(back.faces.iter().all(|f| f.uvs.len() == 3), "every face keeps per-corner UVs");
     let mat = &back.materials[0];
-    assert_eq!(mat.emissive, [1.0, 0.8, 0.5]);
+    // Stored as display sRGB, written as linear: equal up to rounding.
+    assert!(mat.emissive.iter().zip([1.0, 0.8, 0.5]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?}", mat.emissive);
     assert_eq!(mat.base_color_tex.as_ref().unwrap().mime, "image/png");
     assert_eq!(mat.emissive_tex.as_ref().unwrap().mime, "image/webp");
     assert_eq!(mat.base_color_tex, m.materials[0].base_color_tex, "image bytes pass through unchanged");
@@ -131,7 +132,7 @@ fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
 #[test]
 fn hostile_accessor_counts_are_rejected_without_allocating() {
     let tri: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|f| f.to_le_bytes()).collect();
-    let mut bin = tri.clone();
+    let mut bin = tri;
     bin.extend_from_slice(&[0u8; 24]); // room for 3 UVs
     for (pos_count, uv_count) in [(u64::MAX / 2, 3u64), (3, u64::MAX / 2), (3, 1u64 << 61)] {
         let json = format!(
@@ -186,7 +187,7 @@ fn paint_by_box_and_uv_copies_materials_and_survives_export() {
     assert!(n > total / 3 && n < total * 2 / 3, "painted {n} of {total}");
     assert_eq!(m.materials.len(), 2);
     let lit = &m.materials[1];
-    assert_eq!(lit.emissive, [2.0, 1.5, 0.5]);
+    assert_eq!((lit.emissive, lit.emissive_strength), ([1.0, 0.75, 0.25], 2.0));
     assert!(lit.emissive_tex.is_none() && lit.base_color_tex.is_some());
     assert!(m.faces.iter().filter(|f| f.mat_id == 1).all(|f| f.verts.iter().map(|&v| m.verts[v].z).sum::<f64>() > -1e-9));
     // A UV rectangle recolours only faces whose mean UV is inside it; the original material is untouched.
@@ -200,7 +201,9 @@ fn paint_by_box_and_uv_copies_materials_and_survives_export() {
     assert_eq!(m.paint(&far, Some([1.0, 0.0, 0.0]), None), 0);
     // Painted materials export and import intact.
     let back = read_glb_bytes(&write_glb_bytes(&m, true).unwrap()).unwrap();
-    assert!(back.materials.iter().any(|mt| mt.emissive == [2.0, 1.5, 0.5] && mt.base_color_tex.is_some()));
+    assert!(back.materials.iter().any(|mt| {
+        mt.emissive.iter().zip([1.0, 0.75, 0.25]).all(|(a, b)| (a - b).abs() < 1e-5) && mt.emissive_strength == 2.0 && mt.base_color_tex.is_some()
+    }));
 }
 
 #[test]

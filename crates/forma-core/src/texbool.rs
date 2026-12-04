@@ -672,7 +672,7 @@ fn box_clip(a: &PolyMesh, src: &SourceUv, lo: Vec3, hi: Vec3, keep_inside: bool,
             let mut t_end = Vec::with_capacity(chains.len());
             for ch in &chains {
                 t_start.push(border_t(to2(verts[ch[0]]))?);
-                t_end.push(border_t(to2(verts[*ch.last().unwrap()]))?);
+                t_end.push(border_t(to2(verts[*ch.last().expect("chains are non-empty")]))?);
             }
             let mut done = vec![false; chains.len()];
             for first in 0..chains.len() {

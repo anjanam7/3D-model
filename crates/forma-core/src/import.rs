@@ -114,7 +114,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
             for i in 0..n_tris {
                 let base = 84 + i * 50 + 12; // skip normal (12 bytes)
                 let mut tri = [0usize; 3];
-                for k in 0..3 {
+                for (k, slot) in tri.iter_mut().enumerate() {
                     let off = base + k * 12;
                     let x = f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as f64;
                     let y = f32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]) as f64;
@@ -123,7 +123,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                         return Err("STL contains non-finite vertex".into());
                     }
                     let p = Vec3::new(x, y, z);
-                    tri[k] = *weld.entry(weld_key(p)).or_insert_with(|| mesh.add_vert(p));
+                    *slot = *weld.entry(weld_key(p)).or_insert_with(|| mesh.add_vert(p));
                 }
                 if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
                     mesh.add_face(SmallVec::from_slice(&tri), 0, Some("imported"));
@@ -315,6 +315,7 @@ fn read_vec2_accessor(acc: &Value, buffer_views: &[Value], bin: &[u8]) -> Result
 
 /// Resolve a glTF `textureInfo` (`{"index": t}`) to its embedded image, caching by image index so
 /// textures shared between materials share one `Arc` buffer.
+#[expect(clippy::rc_buffer, reason = "the cache shares Texture::data, an Arc<Vec<u8>>")]
 fn read_texture(
     tex_info: Option<&Value>,
     gltf: &Value,
@@ -615,7 +616,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                 .and_then(|last| last.checked_mul(pos_stride))
                 .and_then(|span| pos_off.checked_add(span))
                 .and_then(|end| end.checked_add(12));
-            if pos_stride < 12 || pos_count == 0 || pos_end.map_or(true, |end| end > bin.len()) {
+            if pos_stride < 12 || pos_count == 0 || pos_end.is_none_or(|end| end > bin.len()) {
                 return Err("GLB POSITION buffer slice out of bounds".into());
             }
             if pos_count > MAX_IMPORT_FACES * 3 {
@@ -700,36 +701,64 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                         .and_then(|p| p.get("baseColorFactor"))
                         .and_then(|v| v.as_array())
                         .filter(|a| a.len() >= 3)
-                        .map(|a| [
-                            a[0].as_f64().unwrap_or(0.7) as f32,
-                            a[1].as_f64().unwrap_or(0.7) as f32,
-                            a[2].as_f64().unwrap_or(0.7) as f32,
-                            a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
-                        ])
+                        .map(|a| {
+                            crate::export::linear_rgba_to_srgb([
+                                a[0].as_f64().unwrap_or(0.7) as f32,
+                                a[1].as_f64().unwrap_or(0.7) as f32,
+                                a[2].as_f64().unwrap_or(0.7) as f32,
+                                a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                            ])
+                        })
                         .unwrap_or([0.72, 0.75, 0.80, 1.0]);
-                    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
+                    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                     let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
-                    let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
                     let emissive = mval
                         .get("emissiveFactor")
                         .and_then(|v| v.as_array())
                         .filter(|a| a.len() >= 3)
                         .map(|a| [
-                            a[0].as_f64().unwrap_or(0.0) as f32,
-                            a[1].as_f64().unwrap_or(0.0) as f32,
-                            a[2].as_f64().unwrap_or(0.0) as f32,
+                            crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
                         ])
-                        .unwrap_or([0.0; 3]);
-                    let strength = mval
-                        .pointer("/extensions/KHR_materials_emissive_strength/emissiveStrength")
+                        .unwrap_or([0.0, 0.0, 0.0]);
+                    let exts = mval.get("extensions");
+                    let emissive_strength = exts
+                        .and_then(|e| e.get("KHR_materials_emissive_strength"))
+                        .and_then(|e| e.get("emissiveStrength"))
                         .and_then(|v| v.as_f64())
-                        .filter(|s| s.is_finite() && *s >= 0.0)
                         .unwrap_or(1.0) as f32;
-                    let emissive = emissive.map(|c| c * strength);
+                    let transmission = exts
+                        .and_then(|e| e.get("KHR_materials_transmission"))
+                        .and_then(|e| e.get("transmissionFactor"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    let ior = exts
+                        .and_then(|e| e.get("KHR_materials_ior"))
+                        .and_then(|e| e.get("ior"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.5) as f32;
+                    let double_sided = mval
+                        .get("doubleSided")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
                     let base_color_tex = read_texture(pbr.and_then(|p| p.get("baseColorTexture")), &gltf, buffer_views, bin, &mut tex_cache, &mut view_cache, &mut tex_budget);
                     let emissive_tex = read_texture(mval.get("emissiveTexture"), &gltf, buffer_views, bin, &mut tex_cache, &mut view_cache, &mut tex_budget);
                     let slot = out.materials.len() as u16;
-                    out.materials.push(Material { name, color: col, metallic, roughness, emissive, base_color_tex, emissive_tex });
+                    out.materials.push(Material {
+                        name,
+                        color: col,
+                        metallic,
+                        roughness,
+                        emissive,
+                        emissive_strength,
+                        transmission,
+                        ior,
+                        double_sided,
+                        base_color_tex,
+                        emissive_tex,
+                    });
                     mat_map.insert(mi, slot);
                     Some(slot)
                 });
@@ -754,7 +783,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                     other => return Err(format!("GLB unsupported index componentType {other}")),
                 };
                 let iend = count.checked_mul(elem_sz).and_then(|n| ioff.checked_add(n));
-                if iend.map_or(true, |end| end > bin.len()) {
+                if iend.is_none_or(|end| end > bin.len()) {
                     return Err("GLB indices buffer out of bounds".into());
                 }
                 if count > MAX_IMPORT_FACES * 3 + 3 {
@@ -814,13 +843,13 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
     if let Some(rig) = rig {
         if vbind.len() == out.verts.len() {
             let (root, bind_fix) = if convert_yup { (crate::skin::YUP_TO_ZUP, crate::skin::ZUP_TO_YUP) } else { (crate::skin::IDENTITY, crate::skin::IDENTITY) };
-            out.skin = Some(crate::skin::Skin {
+            out.skin = Some(Box::new(crate::skin::Skin {
                 rig: Arc::new(rig),
                 root,
                 bind_fix,
                 joints: vbind.iter().map(|b| b.0).collect(),
                 weights: vbind.iter().map(|b| b.1).collect(),
-            });
+            }));
         }
     }
     ensure_outward_winding_if_closed(&mut out);

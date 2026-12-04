@@ -604,7 +604,7 @@ pub(crate) fn read_rig(gltf: &Value, accessors: &[Value], buffer_views: &[Value]
             continue;
         }
         let lo = clip.channels.iter().map(|c| c.times[0] as f64).fold(f64::INFINITY, f64::min);
-        let hi = clip.channels.iter().map(|c| *c.times.last().unwrap() as f64).fold(f64::NEG_INFINITY, f64::max);
+        let hi = clip.channels.iter().map(|c| *c.times.last().expect("channels have keys") as f64).fold(f64::NEG_INFINITY, f64::max);
         clip.start = lo;
         clip.duration = (hi - lo).max(0.0);
         rig.clips.push(clip);
@@ -668,7 +668,7 @@ pub(crate) fn write_gltf_rig(skin: &Skin, srcs: &[&[usize]], bin: &mut Vec<u8>, 
     let mut accs = String::new();
     let (mut bv, mut acc) = (bv0, acc0);
     let mut add = |bytes: &[u8], target: Option<u32>, acc_json: String, bin: &mut Vec<u8>, bviews: &mut String, accs: &mut String| -> usize {
-        while !bin.len().is_multiple_of(4) {
+        while bin.len() % 4 != 0 {
             bin.push(0);
         }
         let tgt = target.map(|t| format!(r#","target":{t}"#)).unwrap_or_default();
@@ -747,7 +747,7 @@ pub(crate) fn write_gltf_rig(skin: &Skin, srcs: &[&[usize]], bin: &mut Vec<u8>, 
     for clip in &rig.clips {
         let (mut samplers, mut channels) = (Vec::new(), Vec::new());
         for ch in &clip.channels {
-            let (lo, hi) = (ch.times[0], *ch.times.last().unwrap());
+            let (lo, hi) = (ch.times[0], *ch.times.last().expect("channels have keys"));
             let a_in = add(&f32s(&ch.times), None, format!(r#""componentType":5126,"count":{},"type":"SCALAR","min":[{lo}],"max":[{hi}]"#, ch.times.len()), bin, &mut bviews, &mut accs);
             let (ty, comps, path) = match ch.path {
                 Path::Translation => ("VEC3", 3, "translation"),
@@ -767,7 +767,7 @@ pub(crate) fn write_gltf_rig(skin: &Skin, srcs: &[&[usize]], bin: &mut Vec<u8>, 
         }
         anims.push(format!(r#"{{"name":"{}","samplers":[{}],"channels":[{}]}}"#, json_str(&clip.name), samplers.join(","), channels.join(",")));
     }
-    while !bin.len().is_multiple_of(4) {
+    while bin.len() % 4 != 0 {
         bin.push(0);
     }
     GltfRig {
