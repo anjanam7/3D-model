@@ -1361,6 +1361,20 @@ impl BitWriter {
             self.write_bits_lsb(d_rem, d_extra);
         }
     }
+    /// Append another writer's bit stream after this one's (bit-exact splice).
+    fn append(&mut self, other: BitWriter) {
+        if self.bitcnt == 0 {
+            self.out.extend_from_slice(&other.out);
+        } else {
+            // `other.out` only ever grows in 4-byte words (see `write_bits_lsb`).
+            for word in other.out.chunks_exact(4) {
+                self.write_bits_lsb(u32::from_le_bytes(word.try_into().unwrap()), 32);
+            }
+        }
+        if other.bitcnt > 0 {
+            self.write_bits_lsb(other.bitbuf as u32, other.bitcnt);
+        }
+    }
     fn finish(mut self) -> Vec<u8> {
         while self.bitcnt >= 8 {
             self.out.push((self.bitbuf & 0xFF) as u8);
@@ -1376,14 +1390,19 @@ impl BitWriter {
 
 /// Zero-dependency pure-Rust L1-streaming PNG encoder (2-row ring buffer = ~3 KB instead of 786 KB!).
 /// Combines PNG Sub-filter + RFC 1951 Fixed-Huffman LZ77/RLE + incremental Adler-32 in one L1-hot pass.
+///
+/// Large images are encoded in parallel row bands: each row's tokens depend only on that row and
+/// the one above, so every band deflates independently (seeded with the previous band's last row),
+/// the bands' bit streams are spliced in order and their Adler-32 sums combined. The output is
+/// byte-identical to a single-band encode for any band count.
 fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
-    let row_len = (w as usize) * 3;
-    let stride = 1 + row_len;
-    let raw_len = (h as usize) * stride;
-    let check_stride = stride <= 32768;
+    encode_png_rgb_banded(w, h, rgb, render_band_count(w as usize * h as usize))
+}
 
-    let mut cur_row = vec![0u8; stride];
-    let mut prev_row = vec![0u8; stride];
+fn encode_png_rgb_banded(w: u32, h: u32, rgb: &[u8], bands: usize) -> Vec<u8> {
+    let (wu, hu) = (w as usize, h as usize);
+    let stride = 1 + wu * 3;
+    let raw_len = hu * stride;
 
     let mut bw = BitWriter::new(raw_len / 6 + 64);
     bw.out.push(0x78); // zlib CMF
@@ -1391,23 +1410,114 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     bw.write_bits_lsb(1, 1); // BFINAL = 1
     bw.write_bits_lsb(1, 2); // BTYPE = 01 (Fixed Huffman)
 
+    #[cfg(target_arch = "wasm32")]
+    let bands = 1;
+    let bands = bands.clamp(1, hu.max(1));
+    let (s1, s2) = if bands == 1 {
+        deflate_rows(rgb, wu, 0, hu, &mut bw)
+    } else {
+        encode_bands_parallel(rgb, wu, hu, bands, &mut bw)
+    };
+
+    bw.write_fixed_lit(256); // End of block
+    let mut zlib = bw.finish();
+    let adler = (s2 << 16) | s1;
+    zlib.extend_from_slice(&adler.to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]); // PNG signature
+
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // color type 2 = truecolor RGB
+    ihdr[10] = 0; // compression
+    ihdr[11] = 0; // filter
+    ihdr[12] = 0; // interlace
+    write_png_chunk(&mut png, b"IHDR", &ihdr);
+    write_png_chunk(&mut png, b"IDAT", &zlib);
+    write_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// Deflate row bands on scoped threads and splice their bit streams into `bw` in row order.
+/// Returns the combined Adler-32 `(s1, s2)` of all filtered rows.
+#[cfg(not(target_arch = "wasm32"))]
+fn encode_bands_parallel(rgb: &[u8], w: usize, h: usize, bands: usize, bw: &mut BitWriter) -> (u32, u32) {
+    let stride = 1 + w * 3;
+    let per = h.div_ceil(bands);
+    let parts: Vec<(BitWriter, (u32, u32), usize)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..h)
+            .step_by(per)
+            .map(|y0| {
+                let y1 = (y0 + per).min(h);
+                scope.spawn(move || {
+                    let mut part = BitWriter::new((y1 - y0) * stride / 6 + 64);
+                    let adler = deflate_rows(rgb, w, y0, y1, &mut part);
+                    (part, adler, (y1 - y0) * stride)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|hdl| hdl.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    let mut adler = (1u32, 0u32);
+    for (part, part_adler, len) in parts {
+        bw.append(part);
+        adler = adler32_combine(adler, part_adler, len);
+    }
+    adler
+}
+
+#[cfg(target_arch = "wasm32")]
+fn encode_bands_parallel(rgb: &[u8], w: usize, h: usize, _bands: usize, bw: &mut BitWriter) -> (u32, u32) {
+    deflate_rows(rgb, w, 0, h, bw)
+}
+
+/// Adler-32 `(s1, s2)` of `A ++ B` from the sums of `A` and `B` (`len_b` = byte length of `B`).
+fn adler32_combine(a: (u32, u32), b: (u32, u32), len_b: usize) -> (u32, u32) {
+    const MOD: u64 = 65521;
+    let rem = len_b as u64 % MOD;
+    let s1 = (a.0 as u64 + b.0 as u64 + MOD - 1) % MOD;
+    let s2 = (a.1 as u64 + b.1 as u64 + rem * a.0 as u64 % MOD + MOD - rem) % MOD;
+    (s1 as u32, s2 as u32)
+}
+
+/// PNG Sub filter (type 1) of one RGB scanline into `dst` (`dst[0]` is the filter-type byte).
+#[inline]
+fn sub_filter_row(src_row: &[u8], dst: &mut [u8]) {
+    let row_len = src_row.len();
+    dst[0] = 1u8;
+    dst[1..4].copy_from_slice(&src_row[0..3]);
+    for ((d, &cur), &left) in dst[4..].iter_mut().zip(&src_row[3..]).zip(&src_row[..row_len - 3]) {
+        *d = cur.wrapping_sub(left);
+    }
+}
+
+/// Sub-filter and fixed-Huffman deflate scanlines `y0..y1` into `bw`, returning the Adler-32
+/// `(s1, s2)` of the filtered bytes (as if they were the whole stream).
+fn deflate_rows(rgb: &[u8], w: usize, y0: usize, y1: usize, bw: &mut BitWriter) -> (u32, u32) {
+    let row_len = w * 3;
+    let stride = 1 + row_len;
+    let check_stride = stride <= 32768;
+
+    let mut cur_row = vec![0u8; stride];
+    let mut prev_row = vec![0u8; stride];
+    if y0 > 0 {
+        // Seed with the previous band's last filtered row so cross-row matches stay identical.
+        sub_filter_row(&rgb[(y0 - 1) * row_len..y0 * row_len], &mut prev_row);
+    }
+
     const ADLER_MOD: u32 = 65521;
     let mut s1 = 1u32;
     let mut s2 = 0u32;
 
-    for y in 0..(h as usize) {
+    for y in y0..y1 {
         // 1. Sub-filter scanline into L1-resident `cur_row`
-        cur_row[0] = 1u8;
-        let off = y * row_len;
-        let src_row = &rgb[off..off + row_len];
-        cur_row[1..4].copy_from_slice(&src_row[0..3]);
-        for ((d, &cur), &left) in cur_row[4..]
-            .iter_mut()
-            .zip(&src_row[3..])
-            .zip(&src_row[..row_len - 3])
-        {
-            *d = cur.wrapping_sub(left);
-        }
+        sub_filter_row(&rgb[y * row_len..(y + 1) * row_len], &mut cur_row);
 
         // 2. Incremental 8x-unrolled Adler-32 directly from L1 cache
         for chunk in cur_row.chunks(5552) {
@@ -1499,27 +1609,7 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
         }
         std::mem::swap(&mut prev_row, &mut cur_row);
     }
-
-    bw.write_fixed_lit(256); // End of block
-    let mut zlib = bw.finish();
-    let adler = (s2 << 16) | s1;
-    zlib.extend_from_slice(&adler.to_be_bytes());
-
-    let mut png = Vec::with_capacity(zlib.len() + 64);
-    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]); // PNG signature
-
-    let mut ihdr = [0u8; 13];
-    ihdr[0..4].copy_from_slice(&w.to_be_bytes());
-    ihdr[4..8].copy_from_slice(&h.to_be_bytes());
-    ihdr[8] = 8; // bit depth
-    ihdr[9] = 2; // color type 2 = truecolor RGB
-    ihdr[10] = 0; // compression
-    ihdr[11] = 0; // filter
-    ihdr[12] = 0; // interlace
-    write_png_chunk(&mut png, b"IHDR", &ihdr);
-    write_png_chunk(&mut png, b"IDAT", &zlib);
-    write_png_chunk(&mut png, b"IEND", &[]);
-    png
+    (s1, s2)
 }
 
 fn write_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
@@ -1778,6 +1868,30 @@ mod tests {
         let png = render_view_png_bytes(mesh, size, view);
         TEST_RENDER_BANDS.with(|c| c.set(None));
         png.expect("render")
+    }
+
+    #[test]
+    fn banded_png_encode_is_byte_identical_to_single_band() {
+        // Mix of noise, flat runs and repeated rows so literals, RLE and previous-row matches
+        // all cross band boundaries.
+        let (w, h) = (257usize, 131usize);
+        let mut seed = 12345u32;
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w * 3 {
+                seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+                rgb[y * w * 3 + x] = match y % 4 {
+                    0 => (seed >> 16) as u8,
+                    1 => 200,
+                    _ => rgb[(y - 1) * w * 3 + x],
+                };
+            }
+        }
+        let single = encode_png_rgb_banded(w as u32, h as u32, &rgb, 1);
+        for bands in [2, 3, 7, 16, 131] {
+            let banded = encode_png_rgb_banded(w as u32, h as u32, &rgb, bands);
+            assert!(banded == single, "{bands} PNG bands differ from a single-band encode");
+        }
     }
 
     #[test]
