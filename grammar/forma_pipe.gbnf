@@ -2,8 +2,10 @@
 # Guarantees 0% syntax errors under grammar-constrained LLM generation.
 
 root       ::= ws-nl (stmt (nl stmt)*)? ws-nl
-stmt       ::= def-stmt | ident ws "=" ws expr | expr
+stmt       ::= def-stmt | assert-stmt | ident ws "=" ws expr | expr
 def-stmt   ::= "def" [ \t]+ ident ws "(" ws-nl param-list? ws-nl ")" ws "=" ws expr
+assert-stmt ::= "assert" [ \t]+ expr ws cmp-op ws expr (ws "," ws string)?
+cmp-op     ::= "<=" | ">=" | "==" | "!=" | "<" | ">"
 param-list ::= param (ws-nl "," ws-nl param)* (ws-nl ",")?
 param      ::= ident (ws "=" ws expr)?
 expr       ::= add-expr (ws-nl "|" ws pipe-call)*
