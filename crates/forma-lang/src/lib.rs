@@ -99,9 +99,10 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` -> tapered/twisted 3D rail sweep"
         ),
         "uv" | "normals" => Ok(
-            "Forma-Pipe // Smooth Normals & LSCM UVs:\n\
+            "Forma-Pipe // Smooth Normals & UVs:\n\
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2\n\
+             - `box_uv(scale=1.0)` — dominant-axis UV projection with scale repeats per model unit\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
         ),
         "remesh" => Ok(
@@ -205,6 +206,42 @@ mod tests {
         // A later failure in the same script undoes the unit change too.
         assert!(eval_script(&mut s, Dialect::Pipe, "units(\"in\")\nq = box(1, 1, nope=2)").is_err());
         assert_eq!(s.unit, forma_core::Unit::Meter);
+    }
+
+    #[test]
+    fn box_uv_projects_at_model_scale() {
+        let mut scene = Scene::new();
+        scene.strict_manifold = true;
+        eval_script(
+            &mut scene,
+            Dialect::Pipe,
+            "units(\"mm\")\nbase = box(12, 8, 4) | move(8, 8, 8)\n\
+             tiled = base | box_uv(scale=0.25)\nfull = box_uv(base)",
+        )
+        .unwrap();
+
+        let tiled = scene.get_part("tiled").unwrap();
+        let full = scene.get_part("full").unwrap();
+        for (tag, expected_min, expected_max) in [
+            ("top", [0.5, 1.0], [3.5, 3.0]),
+            ("front", [0.5, 1.5], [3.5, 2.5]),
+            ("right", [1.0, 1.5], [3.0, 2.5]),
+        ] {
+            for (mesh, factor) in [(tiled, 1.0), (full, 4.0)] {
+                let face = mesh.faces.iter().find(|face| face.has_tag(tag)).unwrap();
+                assert_eq!(face.uvs.len(), face.verts.len());
+                for axis in 0..2 {
+                    let coords = || face.uvs.iter().map(|uv| uv[axis]);
+                    let min = coords().fold(f32::INFINITY, f32::min);
+                    let max = coords().fold(f32::NEG_INFINITY, f32::max);
+                    assert_eq!([min, max], [expected_min[axis] * factor, expected_max[axis] * factor]);
+                }
+            }
+        }
+        for scale in ["0", "-1", "1e100"] {
+            let script = format!("tiled = base | box_uv(scale={scale})");
+            assert!(eval_script(&mut scene, Dialect::Pipe, &script).is_err());
+        }
     }
 
     #[test]

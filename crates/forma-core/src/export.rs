@@ -4,6 +4,7 @@
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::units::Unit;
+use crate::uv::triplanar_uv;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -50,21 +51,6 @@ pub(crate) fn linear_rgba_to_srgb(rgba: [f32; 4]) -> [f32; 4] {
         linear_to_srgb(rgba[2]),
         rgba[3].clamp(0.0, 1.0),
     ]
-}
-
-/// Compute deterministic triplanar box UV coordinates for vertex `p` on a face with normal `n`.
-#[inline]
-fn triplanar_uv(p: Vec3, n: Vec3) -> [f32; 2] {
-    let ax = n.x.abs();
-    let ay = n.y.abs();
-    let az = n.z.abs();
-    if az >= ax && az >= ay {
-        [p.x as f32, p.y as f32]
-    } else if ax >= ay {
-        [p.y as f32, p.z as f32]
-    } else {
-        [p.x as f32, p.z as f32]
-    }
 }
 
 #[inline]

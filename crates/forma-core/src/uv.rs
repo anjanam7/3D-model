@@ -1,8 +1,5 @@
-//! Pure-Rust LSCM (Least Squares Conformal Maps) UV Unwrapping + Rotating-Calipers
-//! Orientation + MaxRects Best-Short-Side-Fit (BSSF) UV Atlas Packer.
-//!
-//! Zero external crates; populates `Face::uvs` directly for non-overlapping `[0, 1]^2`
-//! game-engine / baking-ready `TEXCOORD_0` export in glTF 2.0.
+//! Box projection and LSCM (Least Squares Conformal Maps) atlas unwrapping.
+//! Both write per-corner `Face::uvs` for glTF `TEXCOORD_0` export.
 
 use crate::math::Vec3;
 use crate::mesh::{edge_key, EdgeAdjacency, PolyMesh};
@@ -1381,6 +1378,46 @@ fn partition_chart_by_cut(ch: &Chart, axis: usize, cut_val: f64) -> (Vec<usize>,
         }
     }
     (a_faces, b_faces)
+}
+
+/// Compute deterministic triplanar box UV coordinates for vertex `p` on a face with normal `n`.
+#[inline]
+pub(crate) fn triplanar_uv(p: Vec3, n: Vec3) -> [f32; 2] {
+    let ax = n.x.abs();
+    let ay = n.y.abs();
+    let az = n.z.abs();
+    if az >= ax && az >= ay {
+        [p.x as f32, p.y as f32]
+    } else if ax >= ay {
+        [p.y as f32, p.z as f32]
+    } else {
+        [p.x as f32, p.z as f32]
+    }
+}
+
+/// Project each face onto its dominant axis plane at `scale` UV units per mesh unit.
+pub fn box_uv(mesh: &mut PolyMesh, scale: f64) -> Result<(), String> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err("scale must be positive and finite".into());
+    }
+
+    let mut projected = Vec::with_capacity(mesh.faces.len());
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let normal = mesh.face_normal(fi);
+        let uvs: Vec<_> = face
+            .verts
+            .iter()
+            .map(|&vi| triplanar_uv(mesh.verts[vi] * scale, normal))
+            .collect();
+        if uvs.iter().flatten().any(|coord| !coord.is_finite()) {
+            return Err("projected UV coordinates must be finite".into());
+        }
+        projected.push(uvs);
+    }
+    for (face, uvs) in mesh.faces.iter_mut().zip(projected) {
+        face.uvs = uvs;
+    }
+    Ok(())
 }
 
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
