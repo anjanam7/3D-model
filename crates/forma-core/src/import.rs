@@ -430,8 +430,8 @@ fn read_glb_geometry(
         }
     }
     if mesh_instances.is_empty() {
-        for i in 0..meshes_arr.len() {
-            mesh_instances.push((i, mat4_identity(), meshes_arr[i].get("name").and_then(Value::as_str)));
+        for (i, mesh) in meshes_arr.iter().enumerate() {
+            mesh_instances.push((i, mat4_identity(), mesh.get("name").and_then(Value::as_str)));
         }
     }
 
