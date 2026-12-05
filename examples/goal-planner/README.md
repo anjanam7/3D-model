@@ -23,7 +23,8 @@ The producer list below starts with the final image. The reference to `${shape}`
     "poster": {
       "engine": "jolteon",
       "code": "import(\"${shape}\")\ncamera(fov=36) | frame(fill=0.62,az=32,el=25)\nenv(\"studio_3point\")\nrender(engine=\"fast\",res=(128,128),tone=\"agx\")",
-      "output": "poster.png"
+      "output": "poster.png",
+      "png_size": [128,128]
     },
     "shape": {
       "engine": "forma",
@@ -41,7 +42,7 @@ Add `"plan_only":true` to inspect the selected producers and dependencies before
 - **Start anywhere.** Supply existing files in `inputs`, for example `{"scan":"/data/scan.glb"}`. A Hullyeah producer can load `${scan}` directly. BoneDry can start with a procedural rig, and Jolteon can render a native scene without any model import. Consumers must accept the format or text their producers return.
 - **Use native operations.** `code` evaluates an engine script and exports the declared `output`. For detailed control, supply `calls`, an ordered list of `{"tool":"…","args":{…}}` objects in one isolated engine session. Use native calls for imports, inspections, transactions, format-specific options or multiple exports. Omitting `output` returns the last call's text.
 - **Branch, join or choose a route.** References can appear in scripts and nested call arguments. Multiple goals can share a producer, and a consumer can reference several producers. A product can declare named outputs such as `{"mesh":"part.glb","print":"part.stl"}`; reference one with `${part:mesh}`. Supply an ordered array of producers for the same goal to try alternative dependency routes. The planner selects the first route whose inputs and producers are available. Native execution errors are reported to the caller.
-- **Revise incrementally.** In the same connection, send changed definitions and the desired goals. The planner reuses matching results and rebuilds affected dependants. File receipts check presence, nonzero size and content digest. Native text receipts preserve the engine response. Use native assertions or inspections for domain-specific quality checks.
+- **Revise incrementally.** In the same connection, send changed definitions and the desired goals. The planner reuses matching results and rebuilds affected dependants. File receipts check presence, nonzero size and content digest. PNG receipts report the dimensions read from the file; add `png_size:[width,height]` to reject a mismatched render. Native text receipts preserve the engine response. Use native assertions or inspections for domain-specific quality checks.
 - **Declare changing inputs.** Reference files through `inputs` to include their content in cache decisions. Set `refresh:true` when native code reads other changing state, such as sidecar files. Keep writes relative to the product's private working directory. A failed request discards staged outputs, definitions and cache updates. Pass the last `revision` to reject stale edits.
 
 The calling agent translates a brief into named goals and native producers. New product names and engine combinations can be supplied with a request. The native engines determine which operations, file formats and transformations are possible.

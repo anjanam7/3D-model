@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 
 from stack import command_for
 
@@ -14,6 +15,8 @@ PRODUCER = {
     "type": "object", "required": ["engine"], "additionalProperties": False,
     "properties": {
         "engine": {"enum": list(ENGINES)},
+        "png_size": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 1},
+                     "description": "Require these actual PNG dimensions. For Jolteon set render(res=(width,height)) in code too."},
         "code": {"type": "string", "description": "Native script. An output filename triggers export."},
         "calls": {"type": "array", "items": {"type": "object", "required": ["tool"],
                   "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}},
@@ -88,9 +91,13 @@ def output_files(spec):
 def validate(spec):
     if not isinstance(spec, dict) or spec.get("engine") not in ENGINES:
         raise ValueError(f"producer requires an engine from {ENGINES}")
-    if set(spec) - {"engine", "code", "calls", "output"} or ("code" in spec) == ("calls" in spec):
+    if set(spec) - {"engine", "code", "calls", "output", "png_size"} or ("code" in spec) == ("calls" in spec):
         raise ValueError("provide either native code or native calls for each product")
     files = output_files(spec)
+    if "png_size" in spec:
+        size = spec["png_size"]
+        if not files or not isinstance(size, list) or len(size) != 2 or any(type(x) is not int or x < 1 for x in size):
+            raise ValueError("png_size requires a declared file and two positive integer dimensions")
     if "code" in spec:
         if not isinstance(spec["code"], str) or not spec["code"].strip():
             raise ValueError("code must be a nonempty native script")
@@ -123,8 +130,14 @@ def native_calls(spec):
 
 
 def file_result(files):
-    return {"files": {key: str(path) for key, path in files.items()},
-            "sha256": {key: digest(path) for key, path in files.items()}}
+    result = {"files": {key: str(path) for key, path in files.items()},
+              "sha256": {key: digest(path) for key, path in files.items()}}
+    for slot, path in files.items():
+        with path.open("rb") as stream:
+            head = stream.read(24)
+        if len(head) == 24 and head.startswith(b"\x89PNG\r\n\x1a\n") and head[12:16] == b"IHDR":
+            result.setdefault("png_size", {})[slot] = list(struct.unpack(">II", head[16:24]))
+    return result
 
 
 class ProductPlan:
@@ -259,6 +272,11 @@ class ProductPlan:
             if not path.resolve().is_relative_to(directory.resolve()) or not path.is_file() or path.stat().st_size == 0:
                 raise ValueError(f"{name} did not produce a nonempty file at {path.name}")
         result = file_result(files) if files else {"text": text}
+        if "png_size" in spec:
+            actual = result.get("png_size", {})
+            if not actual or any(size != spec["png_size"] for size in actual.values()):
+                raise ValueError(f"{name} PNG sizes {actual}, expected {spec['png_size']}. "
+                                 "For Jolteon use render(res=(width,height)) before export.")
         self.cache[name] = (key, result)
         self.ran.append(name)
         return result

@@ -70,6 +70,8 @@ class NativeGoals(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nonempty file"):
             self.achieve(goals=["broken"], products={"broken": {"engine": "forma", "calls":
                          [{"tool": "inspect", "args": {"topic": "scene"}}], "output": "missing.glb"}})
+        with self.assertRaisesRegex(ValueError, "PNG sizes"):
+            self.achieve(goals=["bad_size"], products={"bad_size": dict(STILL, png_size=[64, 64])})
         self.assertEqual(self.achieve(goals=["poster"], revision=2)["products"], built["products"])
         changed = self.achieve(goals=["poster"], products={"mesh": dict(BOX, code="part = sphere(1)")})
         self.assertEqual(changed["ran"], ["mesh", "poster"])

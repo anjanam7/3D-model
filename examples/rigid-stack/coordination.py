@@ -48,7 +48,7 @@ SOURCE_FIELDS = {"geometry": {"type": "string"}, "motion": {"type": "string"},
                  "world_offset": {"type": "array", "items": {"type": "number"}, "description": "World asset offset in Jolteon Z-up metres."},
                  "preferred_condition": {"type": "string", "description": "Optional Hullyeah pipe starting with |. Omit to bake maps and attach per-part hulls."}}
 PLANNER = schema("achieve", "Plan named outputs across engines. " + USAGE +
-                 ' A second producer can load "${solid}" inside its own native code. Ask for its name in goals. '
+                 ' Load upstream files with "${solid}" in native code. For size-specific renders set png_size:[w,h] and Jolteon render(res=(w,h)). '
                  'Use {"catalog":"jolteon"} for Jolteon tool schemas. Optional assembly recipe goals: '
                  'cad, visual, animated, preview, world, scene_preview.',
                  {**GRAPH_FIELDS, **SOURCE_FIELDS, "goals": {"type": "array", "minItems": 1, "items": {"type": "string"}},
