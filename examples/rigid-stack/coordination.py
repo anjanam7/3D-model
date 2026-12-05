@@ -12,7 +12,7 @@ from stack import Client, command_for, ConditioningError, CONDITION, HERE, LIGHT
 from verification import verify_asset, verify_preview
 
 sys.path.insert(0, str(HERE.parent / "goal-planner"))
-from product_plan import ENGINES as PRODUCT_ENGINES, GRAPH_FIELDS, ProductPlan
+from product_plan import ENGINES as PRODUCT_ENGINES, GRAPH_FIELDS, ProductPlan, EXAMPLE, USAGE
 
 
 class VerifiedStack(Stack):
@@ -47,9 +47,10 @@ SOURCE_FIELDS = {"geometry": {"type": "string"}, "motion": {"type": "string"},
                  "world_source": {"type": "string", "description": "Optional RootCause script assigning the asset world."},
                  "world_offset": {"type": "array", "items": {"type": "number"}, "description": "World asset offset in Jolteon Z-up metres."},
                  "preferred_condition": {"type": "string", "description": "Optional Hullyeah pipe starting with |. Omit to bake maps and attach per-part hulls."}}
-PLANNER = schema("achieve", "Request named goals. Supply unordered native producers in products; references determine "
-                 "the execution plan. Any supported engines may be used alone or combined. Request catalog for native "
-                 "tool schemas. Optional assembly recipe goals: cad, visual, animated, preview, world, scene_preview.",
+PLANNER = schema("achieve", "Plan named outputs across engines. " + USAGE +
+                 ' A second producer can load "${solid}" inside its own native code. Ask for its name in goals. '
+                 'Use {"catalog":"jolteon"} for Jolteon tool schemas. Optional assembly recipe goals: '
+                 'cad, visual, animated, preview, world, scene_preview.',
                  {**GRAPH_FIELDS, **SOURCE_FIELDS, "goals": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                   "azimuth": {"type": "number"}, "frames": {"type": "array", "items": {"type": "integer", "minimum": 0}}})
 PLANNER["inputSchema"]["oneOf"] = [{"required": ["goals"]}, {"required": ["catalog"]}]
@@ -74,8 +75,14 @@ class Operations(Stack):
         options = dict(arguments)
         if method == "achieve" and "catalog" in options:
             engine = options.pop("catalog")
-            if options or engine not in PRODUCT_ENGINES:
-                raise ValueError("request catalog by itself with a supported engine name")
+            if options or engine not in ("planner", *PRODUCT_ENGINES):
+                raise ValueError('Use {"catalog":"planner"} for planner examples or {"catalog":"forma"} for native tools.')
+            if engine == "planner":
+                return {"example": EXAMPLE, "handoff": {"engine": "hullyeah",
+                        "code": 'asset = load("${solid}") | fix_normals()', "output": "clean.glb"},
+                        "usage": "Add the handoff under products.clean and request goals=[clean]. "
+                                 "No engine order is required. Products persist across requests.",
+                        "engines": PRODUCT_ENGINES}
             return self.client(engine).request("tools/list", {})
         if "revision" in options:
             expected = options.pop("revision")
@@ -107,6 +114,8 @@ class Operations(Stack):
         graph = None
         try:
             if method == "achieve":
+                if "goals" not in options:
+                    raise ValueError(USAGE)
                 goals = options.pop("goals")
                 graph = ProductPlan(job, self.product_state, options.pop("products", {}), options.pop("inputs", {}),
                                     DEPENDENCIES, options.pop("refresh", False))
@@ -114,7 +123,7 @@ class Operations(Stack):
                 if type(plan_only) is not bool or type(graph.refresh) is not bool:
                     raise ValueError("plan_only and refresh must be booleans")
                 if options.keys() - {"azimuth", "frames"}:
-                    raise ValueError("unknown planner option")
+                    raise ValueError("unknown planner option. " + USAGE)
                 graph.resolve(goals)
                 if plan_only:
                     folder.rmdir()

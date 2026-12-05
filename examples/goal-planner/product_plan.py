@@ -29,8 +29,13 @@ GRAPH_FIELDS = {
                "description": "Named existing file paths, absolute or relative to gateway launch."},
     "plan_only": {"type": "boolean", "description": "Return the selected dependency plan without execution or revision changes."},
     "refresh": {"type": "boolean", "description": "Rebuild reachable native products even if cached."},
-    "catalog": {"enum": list(ENGINES), "description": "Describe one engine's native tools. Use by itself."},
+    "catalog": {"enum": ["planner", *ENGINES], "description": "Use by itself for planner examples or one engine's native tool schemas."},
 }
+
+
+EXAMPLE = {"goals": ["solid"], "products": {"solid": {
+    "engine": "forma", "code": "part = box(1,2,3)", "output": "part.glb"}}}
+USAGE = "Example: " + json.dumps(EXAMPLE, separators=(",", ":")) + '. For examples use {"catalog":"planner"}.'
 
 
 def digest(path):
@@ -164,7 +169,7 @@ class ProductPlan:
                     if not Path(self.inputs[name]).is_file():
                         raise ValueError(f"missing input file for {name}")
                 elif name not in self.recipe_names:
-                    raise ValueError(f"no input or producer for goal {name!r}")
+                    raise ValueError(f"no input or producer for goal {name!r}. {USAGE}")
                 else:
                     self.check_recipe(name)
                 self.selected[name] = None
