@@ -15,6 +15,7 @@ pub mod curves;
 pub mod deform;
 pub mod export;
 pub mod features;
+pub mod font;
 pub mod import;
 pub mod instancing;
 pub mod invariants;
