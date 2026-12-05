@@ -79,7 +79,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,decimate) remesh(remesh,bisect,load) scene(group,inst)"#;
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,decimate) remesh(remesh,bisect,load) scene(merge,group,inst)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -94,7 +94,8 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "remesh" => Some("remesh(voxel_size=0.0)"),
         "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
         "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=)"),
-        "group" => Some("group(\"parent/child\") or group(\"parent/child\", [\"a\", \"b\"])"),
+        "group" | "parent" => Some("group(\"parent/child\") or parent(\"parent_part\", [\"child1\", \"child2\"])"),
+        "merge" => Some("merge([a, b, ...]) or a | merge(b)"),
         "inst" | "instance" => Some("inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=, group=, name=)"),
         _ => None,
     }
@@ -132,7 +133,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         ),
         "scene" => Ok(
             "Forma-Pipe // Multi-Object Scene Graph, Hierarchy & Instancing:\n\
-             - `part = expr | group(\"pavilion/drum\")` or `group(\"pavilion/drum\", [\"a\", \"b\"])` — build nested glTF parent/child node hierarchies with zero booleans.\n\
+             - `merge([a, b, ...])` or `a | merge(b)` — non-boolean multi-material mesh combine (single glTF mesh with multiple material primitives, preserving watertight shells).\n\
+             - `part = expr | parent(\"root\")` / `| group(\"pavilion/drum\")` or `parent(\"root\", [\"lod1\", \"col\"])` — attach children under a mesh-bearing parent node or empty group node in glTF.\n\
              - `inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=..., group=\"pavilion/grille\", name=\"bar\")` — spawn lightweight instances sharing 1 `Arc<PolyMesh>` prototype (O(1) RAM, 1-line observe summary, shared glTF mesh).\n\
              - Automatic O(V) GLB deduplication also collapses identical/translated/rotated/scaled parts into 1 shared glTF mesh automatically.\n\
              - Pass `scene: true` to MCP `export` (or `--scene` in `forma eval` / `forma render` / `forma draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
