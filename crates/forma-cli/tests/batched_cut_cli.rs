@@ -17,8 +17,13 @@ fn eval_strict(script: &str) -> String {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn forma");
-    child.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
+    child
+        .stdin
+        .as_mut()
+        .expect("forma stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("wait for forma");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
         out.status.success(),
