@@ -35,7 +35,7 @@ Exposed tools (4 tools, 900 `o200k` tokens total, Native = WASM parity; optional
 Use either the compiled native binary (`forma`) or the cross-platform npm CLI (`npx -y forma-3d`):
 ```bash
 forma spec                                       # Print ~485-token core language reference
-forma spec --topic deform                        # Load advanced topic: deform | curves | uv | remesh | scene
+forma spec --topic deform                        # Load advanced topic: deform | curves | uv | remesh | scene | lang
 forma spec --gbnf                                # Print GBNF grammar for constrained decoding
 forma lint --json script.forma                   # Deterministic Layer A lint + contact graph
 
