@@ -182,3 +182,35 @@ fn pipe_spec_kwargs_extrude2d_z0_and_readable_syntax_errors() {
     let err = pipe_err("a = box(1, 1");
     assert!(err.contains("expected ')'") && err.contains("end of input"), "err={err}");
 }
+
+#[test]
+fn pipe_merge_and_parent_build_multi_material_lod_hierarchy() {
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "_brick = box(4, 2, 3) | mat(\"wall\", color=(0.6, 0.2, 0.2))\n\
+         _trim = box(4, 2, 0.3, at=(0, 0, 1.66)) | mat(\"trim\", color=(0.9, 0.9, 0.85))\n\
+         _glass = box(1, 0.1, 1, at=(0, 1.06, 0)) | mat(\"glass\", color=(0.4, 0.7, 0.9))\n\
+         fire_station = merge([_brick, _trim, _glass])\n\
+         fire_station_LOD1 = _brick | merge(_trim) | parent(\"fire_station\")\n\
+         fire_station_COL = box(4.1, 2.1, 3.4)\n\
+         parent(\"fire_station\", [\"fire_station_COL\"])",
+    )
+    .expect("merge and parent in pipe");
+
+    assert!(s.get_invariants("fire_station").expect("inv").watertight);
+    assert_eq!(s.get_part("fire_station").expect("part").materials.len(), 3);
+    assert_eq!(s.part_group("fire_station_LOD1"), Some("fire_station"));
+    assert_eq!(s.part_group("fire_station_COL"), Some("fire_station"));
+
+    let glb = s.export_scene_glb_bytes(true).expect("scene glb");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let glb_json = std::str::from_utf8(&glb[20..20 + json_len]).expect("utf8 glb json");
+    assert!(glb_json.contains("\"name\":\"fire_station\""), "{glb_json}");
+    assert!(glb_json.contains("\"children\":["), "{glb_json}");
+    assert!(glb_json.contains("\"fire_station_LOD1\"") && glb_json.contains("\"fire_station_COL\""), "{glb_json}");
+
+    assert!(pipe_err("a = merge([])").contains("at least one mesh"));
+}

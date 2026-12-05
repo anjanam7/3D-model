@@ -2155,3 +2155,21 @@ pub fn decimate_mesh(
     out.ensure_outward_winding();
     Ok(out)
 }
+
+/// Non-boolean multi-material mesh combine: appends all input meshes into a single
+/// `PolyMesh` preserving each part's materials, UVs, tags, and watertight shells
+/// without running CSG booleans (exports as a single glTF mesh with multiple material primitives).
+pub fn op_merge(meshes: &[&PolyMesh]) -> Result<PolyMesh, String> {
+    let Some((&first, rest)) = meshes.split_first() else {
+        return Err("merge: requires at least one mesh".into());
+    };
+    let mut out = first.clone();
+    for &m in rest {
+        if out.smooth_angle_deg.is_none() && m.smooth_angle_deg.is_some() {
+            out.smooth_angle_deg = m.smooth_angle_deg;
+            out.weighted_normals = m.weighted_normals;
+        }
+        out.append_mesh(m);
+    }
+    Ok(out)
+}

@@ -738,13 +738,59 @@ pub fn write_scene_glb_bytes_with_options(
                            root_nodes: &mut Vec<usize>,
                            group_map: &mut HashMap<String, usize>,
                            children_map: &mut BTreeMap<usize, Vec<usize>>| {
-        let parent = group.and_then(|g| ensure_group(g, gltf_nodes, root_nodes, group_map, children_map));
+        let clean_group: Option<String> = group.and_then(|g| {
+            let segs: Vec<&str> = g.split('/').map(str::trim).filter(|s| !s.is_empty()).collect();
+            if segs.is_empty() { None } else { Some(segs.join("/")) }
+        });
+        let parent = clean_group
+            .as_deref()
+            .and_then(|g| ensure_group(g, gltf_nodes, root_nodes, group_map, children_map));
+
+        // If this mesh node has identity TRS and its full path matches a group node (either
+        // already created as a placeholder for its children, or referenced by later children),
+        // unify them into a single glTF node carrying both `mesh` and `children` (glTF 2.0 §3.7.3.1).
+        let is_identity_trs = node_obj.get("translation").is_none()
+            && node_obj.get("rotation").is_none()
+            && node_obj.get("scale").is_none()
+            && node_obj.get("extensions").is_none();
+        let node_full_path = if is_identity_trs {
+            node_obj
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|name| match clean_group.as_deref() {
+                    Some(g) => format!("{g}/{name}"),
+                    None => name.to_string(),
+                })
+        } else {
+            None
+        };
+
+        if let Some(ref full_path) = node_full_path {
+            if let Some(&existing_idx) = group_map.get(full_path) {
+                if gltf_nodes[existing_idx].get("mesh").is_none() {
+                    if let (Some(dst), Some(src)) = (gltf_nodes[existing_idx].as_object_mut(), node_obj.as_object()) {
+                        for (k, v) in src {
+                            if k != "name" && k != "children" {
+                                dst.insert(k.clone(), v.clone());
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
         let node_idx = gltf_nodes.len();
         gltf_nodes.push(node_obj);
         if let Some(pidx) = parent {
             children_map.entry(pidx).or_default().push(node_idx);
         } else {
             root_nodes.push(node_idx);
+        }
+        if let Some(full_path) = node_full_path {
+            group_map.entry(full_path).or_insert(node_idx);
         }
     };
 

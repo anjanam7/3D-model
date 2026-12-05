@@ -407,7 +407,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "mat" | "material" => 5,
         "mirror" => 2,
         "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
-        "decimate" | "lod" | "remesh" | "group" => 1,
+        "decimate" | "lod" | "remesh" | "group" | "parent" | "merge" => 1,
         "flat" => 0,
         "smooth" | "unwrap" | "uv" => 2,
         "solidify" | "deform" | "bisect" => 3,
@@ -430,7 +430,7 @@ fn check_positional_count(n: usize, max: Option<usize>, allowed_kw: Option<&[&st
 const CALL_NAMES: &[&str] = &[
     "box", "cyl", "cylinder", "prism", "cone", "frustum", "sphere", "torus", "revolve", "arc_tube", "tube", "extrude2d",
     "pipe", "hollow_cyl", "loft", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "bezier", "nurbs",
-    "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
+    "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "parent", "merge", "inst", "instance", "sqrt", "sin",
     "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad",
 ];
 
@@ -438,7 +438,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
     "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
-    "solidify", "deform", "unwrap", "uv", "remesh", "bisect", "group",
+    "solidify", "deform", "unwrap", "uv", "remesh", "bisect", "group", "parent", "merge",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -513,7 +513,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "section" => &["part", "p", "z"],
         "features" | "facts" => &["part", "p"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
-        "group" => &["path", "name", "parts", "children"],
+        "group" | "parent" => &["path", "name", "parts", "children"],
+        "merge" => &["parts", "meshes", "rot", "rotate", "at", "center", "z0"],
         "inst" | "instance" => &["part", "mesh", "proto", "at", "pos", "rot", "rotate", "scale", "group", "parent", "name"],
         "units" | "unit" => &["name", "unit"],
         "undo" => &[],
@@ -578,7 +579,8 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "unwrap" | "uv" => &["angle", "margin"],
         "remesh" => &["voxel_size", "size"],
         "bisect" => &["normal", "offset", "clear_inner"],
-        "group" => &["path", "name"],
+        "group" | "parent" => &["path", "name"],
+        "merge" => &["other", "parts", "meshes"],
         _ => return None,
     })
 }
@@ -1492,7 +1494,7 @@ impl<'a> Parser<'a> {
                 self.vars.remove(target);
                 return Ok(Val::Bool(true));
             }
-            "group" => {
+            "group" | "parent" => {
                 let path = pos
                     .first()
                     .or_else(|| kw.get("path"))
@@ -1629,6 +1631,57 @@ impl<'a> Parser<'a> {
                     .add_instances(inst_name, proto, transforms, grp)
                     .map_err(|e| format!("{ctx}: {e}"))?;
                 return Ok(Val::Num(added as f64));
+            }
+            "merge" => {
+                let mut meshes: Vec<PolyMesh> = Vec::new();
+                if let Some(pv) = kw.get("parts").or_else(|| kw.get("meshes")) {
+                    match pv {
+                        Val::List(items) => {
+                            for it in items {
+                                meshes.push(it.as_mesh(&ctx)?);
+                            }
+                        }
+                        other => meshes.push(other.as_mesh(&ctx)?),
+                    }
+                } else if pos.len() == 1 {
+                    match &pos[0] {
+                        Val::List(items) => {
+                            for it in items {
+                                meshes.push(it.as_mesh(&ctx)?);
+                            }
+                        }
+                        other => meshes.push(other.as_mesh(&ctx)?),
+                    }
+                } else {
+                    for arg in &pos {
+                        match arg {
+                            Val::List(items) => {
+                                for it in items {
+                                    meshes.push(it.as_mesh(&ctx)?);
+                                }
+                            }
+                            other => meshes.push(other.as_mesh(&ctx)?),
+                        }
+                    }
+                }
+                let refs: Vec<&PolyMesh> = meshes.iter().collect();
+                let mut out = forma_core::ops::op_merge(&refs).map_err(|e| format!("{ctx}: {e}"))?;
+                if let Some(rot) = kw.get("rot").or_else(|| kw.get("rotate")) {
+                    let rv = rot.as_vec3(&ctx)?;
+                    out.rotate_deg(rv.x, rv.y, rv.z);
+                }
+                if let Some(at) = kw.get("at").or_else(|| kw.get("center")) {
+                    let v = at.as_vec3(&ctx)?;
+                    out.translate(v);
+                }
+                if let Some(z0v) = kw.get("z0") {
+                    let target_z0 = z0v.as_num(&ctx)?;
+                    let bb = out.aabb();
+                    if bb.is_valid() {
+                        out.translate(Vec3::new(0.0, 0.0, target_z0 - bb.min.z));
+                    }
+                }
+                return Ok(Val::Mesh(out));
             }
             // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
             "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "bevel" | "shell"
@@ -2411,11 +2464,34 @@ impl<'a> Parser<'a> {
                 let clear_inner = kw.get("clear_inner").or_else(|| pos.get(2)).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
                 forma_core::remesh::bisect_mesh(&mesh, n, offset, clear_inner, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
-            "group" => {
+            "group" | "parent" => {
                 let path = kw.get("path").or_else(|| kw.get("name")).or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing group path (e.g. | group(\"pavilion/drum\"))"))?.as_str(&ctx)?;
                 self.pending_group = Some(path.to_string());
                 Ok(mesh)
+            }
+            "merge" => {
+                let other_val = kw
+                    .get("other")
+                    .or_else(|| kw.get("parts"))
+                    .or_else(|| kw.get("meshes"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing mesh or list of meshes to merge"))?;
+                let mut extras: Vec<PolyMesh> = Vec::new();
+                match other_val {
+                    Val::List(items) => {
+                        for it in items {
+                            extras.push(it.as_mesh(&ctx)?);
+                        }
+                    }
+                    other => extras.push(other.as_mesh(&ctx)?),
+                }
+                let mut refs: Vec<&PolyMesh> = Vec::with_capacity(1 + extras.len());
+                refs.push(&mesh);
+                for m in &extras {
+                    refs.push(m);
+                }
+                forma_core::ops::op_merge(&refs).map_err(|e| format!("{ctx}: {e}"))
             }
             _ => Err(format!("{ctx}: unknown pipeline op '{op_name}'{}", unknown_name_hint(op_name, PIPE_OP_NAMES))),
         }
