@@ -3012,8 +3012,9 @@ fn apply_disjoint_group(
 
 /// Batch boolean of `a` with multiple tool meshes.
 /// Pairwise-disjoint tools are chunked into fast BVH boolean passes (up to 4 tools / 256 faces per
-/// pass, or 64 tools / 16384 faces once the target has 4096+ faces) with automatic
-/// binary-split fallback on any grazing seam, while overlapping tools run sequentially.
+/// pass, or 64 tools / 16384 faces once the target has 4096+ faces) with automatic binary-split
+/// fallback on any grazing seam, while overlapping tools run sequentially. A result built with
+/// wide passes that is not watertight or self-intersects is discarded and rebuilt with 4-tool passes.
 pub fn boolean_batch(
     a: &PolyMesh,
     tools: &[PolyMesh],
@@ -3034,6 +3035,40 @@ pub fn boolean_batch(
         }
         return Ok(acc);
     }
+    if let Some((res, used_wide)) = run_disjoint_batches(a, tools, op, b_name, op_id, true)? {
+        if !used_wide || batch_result_is_sound(&res) {
+            return Ok(res);
+        }
+    }
+    // Wide passes re-triangulate the target differently from 4-tool passes, and on some layouts
+    // (closely spaced or touching cutters) a later pass then leaves a defect that the bad-edge
+    // count cannot see (non-manifold vertex, crossing faces). Fall back to the narrow passes,
+    // which reproduce the pre-wide-batch result exactly.
+    run_disjoint_batches(a, tools, op, b_name, op_id, false)?
+        .map(|(m, _)| m)
+        .ok_or_else(|| "boolean batch: narrow passes aborted".to_string())
+}
+
+/// Watertight and free of self-intersections (what `--strict` checks after a boolean).
+/// An unverifiable self-intersection check counts as unsound.
+fn batch_result_is_sound(mesh: &PolyMesh) -> bool {
+    crate::invariants::MeshInvariants::compute(mesh).watertight
+        && matches!(check_self_intersections(mesh, SELF_INTERSECTION_BUDGET), OverlapCheck::Clear)
+}
+
+/// Apply `tools` to `a` in pairwise-disjoint groups. With `allow_wide`, groups on large targets
+/// may hold up to 64 tools; returns the result and whether any group used the wide limits, or
+/// `None` as soon as a wide group fails its first combined pass (the caller then starts over with
+/// narrow groups instead of paying for binary splits of a wide group). Never `None` without
+/// `allow_wide`.
+fn run_disjoint_batches(
+    a: &PolyMesh,
+    tools: &[PolyMesh],
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+    allow_wide: bool,
+) -> Result<Option<(PolyMesh, bool)>, String> {
     // Partition tools into bounded pairwise-disjoint batches (keeps 4-hole flanges in 1 pass
     // while preventing 8-20+ hole rows from shattering 2 giant plate triangles with 500+ planes).
     const MAX_BATCH_TOOLS: usize = 4;
@@ -3049,12 +3084,13 @@ pub fn boolean_batch(
     let bbs: Vec<Aabb> = tools.iter().map(|t| t.aabb()).collect();
     let mut used = vec![false; tools.len()];
     let mut acc = a.clone();
+    let mut used_wide = false;
     for i in 0..tools.len() {
         if used[i] {
             continue;
         }
         used[i] = true;
-        let (max_tools, max_faces) = if acc.faces.len() >= LARGE_TARGET_FACES {
+        let (max_tools, max_faces) = if allow_wide && acc.faces.len() >= LARGE_TARGET_FACES {
             (LARGE_BATCH_TOOLS, LARGE_BATCH_FACES)
         } else {
             (MAX_BATCH_TOOLS, MAX_BATCH_FACES)
@@ -3088,9 +3124,21 @@ pub fn boolean_batch(
                 used[j] = true;
             }
         }
-        acc = apply_disjoint_group(&acc, &group, op, b_name, op_id)?;
+        if group.len() > MAX_BATCH_TOOLS || group_faces > MAX_BATCH_FACES {
+            used_wide = true;
+            let mut merged = group[0].clone();
+            for t in &group[1..] {
+                merged.append_mesh(t);
+            }
+            match boolean_op(&acc, &merged, op, b_name, op_id) {
+                Ok(cand) if count_bad_or_unoriented_edges(&cand) == 0 && !cand.faces.is_empty() => acc = cand,
+                _ => return Ok(None),
+            }
+        } else {
+            acc = apply_disjoint_group(&acc, &group, op, b_name, op_id)?;
+        }
     }
-    Ok(acc)
+    Ok(Some((acc, used_wide)))
 }
 
 #[inline]
