@@ -3670,6 +3670,7 @@ fn overlap_pass(
     // Shell id rides in `tag_idx`; `first_tri[c]` is the first triangle of shell c.
     let mut tris: Vec<Tri> = Vec::with_capacity(mesh.faces.len() * 2);
     let mut first_tri: Vec<u32> = vec![u32::MAX; nc];
+    let mut comp_bb: Vec<Aabb> = vec![Aabb::empty(); nc];
     for (cid, c_faces) in comp_faces.iter().enumerate() {
         for &fi in c_faces {
             for [a, b, c] in mesh.triangulate_face(fi) {
@@ -3677,6 +3678,8 @@ fn overlap_pass(
                     if first_tri[cid] == u32::MAX {
                         first_tri[cid] = tris.len() as u32;
                     }
+                    comp_bb[cid].include(t.aabb.min);
+                    comp_bb[cid].include(t.aabb.max);
                     tris.push(t);
                 }
             }
@@ -3705,32 +3708,48 @@ fn overlap_pass(
         }
     }
 
-    // Solid-inside-solid full containment (valid negative-volume inner cavities are skipped):
-    // one ray per positive shell through the shared BVH, crossing parity counted per other shell.
+    // Solid-inside-solid containment & shell-winding consistency:
+    // Each positive exterior shell must have net enclosing winding 0 (in empty air or inside
+    // a sealed cavity), while each negative cavity shell must have net enclosing winding +1
+    // (carved inside solid material, rejecting inward-wound exterior shells).
     const RAYS: [Vec3; 3] = [
         Vec3 { x: 0.7310552815, y: 0.5178911243, z: 0.4442371891 },
         Vec3 { x: 0.3917284512, y: 0.8129471638, z: 0.4309184726 },
         Vec3 { x: 0.5521938476, y: 0.2917463851, z: 0.7809815432 },
     ];
-    let n_pos = comp_vols.iter().filter(|v| **v > 1e-12).count();
-    if n_pos < 2 {
+    let n_nondeg = comp_vols.iter().filter(|v| v.abs() > 1e-12).count();
+    if n_nondeg < 2 {
         return Some(OverlapCheck::Clear);
     }
-    let mut crossings: Vec<u32> = vec![0; nc];
-    let mut touched: Vec<u32> = Vec::new();
     let mut stack: SmallVec<[u32; 64]> = SmallVec::new();
     for ci in 0..nc {
-        if comp_vols[ci] <= 1e-12 || first_tri[ci] == u32::MAX {
+        if comp_vols[ci].abs() <= 1e-12 || first_tri[ci] == u32::MAX {
             continue;
         }
+        let expected_winding: i32 = if comp_vols[ci] < 0.0 { 1 } else { 0 };
         let p = tris[first_tri[ci] as usize].centroid;
+        let may_be_enclosed = comp_bb.iter().enumerate().any(|(cj, bb)| {
+            cj != ci
+                && comp_vols[cj].abs() > 1e-12
+                && first_tri[cj] != u32::MAX
+                && p.x >= bb.min.x - aabb_eps
+                && p.x <= bb.max.x + aabb_eps
+                && p.y >= bb.min.y - aabb_eps
+                && p.y <= bb.max.y + aabb_eps
+                && p.z >= bb.min.z - aabb_eps
+                && p.z <= bb.max.z + aabb_eps
+        });
+        if !may_be_enclosed {
+            if expected_winding != 0 {
+                return Some(OverlapCheck::Overlap);
+            }
+            continue;
+        }
         let mut resolved = false;
+        let mut signed_hits: i32 = 0;
         for ray_dir in &RAYS {
             let inv_dir = Vec3::new(1.0 / ray_dir.x, 1.0 / ray_dir.y, 1.0 / ray_dir.z);
-            for &t in &touched {
-                crossings[t as usize] = 0;
-            }
-            touched.clear();
+            signed_hits = 0;
             let mut grazing = false;
             stack.clear();
             if !bvh.nodes.is_empty() {
@@ -3749,7 +3768,7 @@ fn overlap_pass(
                     for &ti in &bvh.indices[s..e] {
                         let t = &tris[ti as usize];
                         let cj = t.tag_idx as usize;
-                        if cj == ci || comp_vols[cj] <= 1e-12 {
+                        if cj == ci || comp_vols[cj].abs() <= 1e-12 {
                             continue;
                         }
                         let tri_pad = 1e-4_f64.max(1e-5 * t.aabb.size().len());
@@ -3758,10 +3777,12 @@ fn overlap_pass(
                         }
                         match ray_tri_intersect(p, *ray_dir, t.v[0], t.v[1], t.v[2]) {
                             RayHit::Hit => {
-                                if crossings[cj] == 0 {
-                                    touched.push(cj as u32);
+                                let tri_n = (t.v[1] - t.v[0]).cross(t.v[2] - t.v[0]);
+                                if tri_n.dot(*ray_dir) > 0.0 {
+                                    signed_hits += 1;
+                                } else {
+                                    signed_hits -= 1;
                                 }
-                                crossings[cj] += 1;
                             }
                             RayHit::Graze => {
                                 grazing = true;
@@ -3784,25 +3805,25 @@ fn overlap_pass(
             }
         }
         if resolved {
-            if touched.iter().any(|&t| crossings[t as usize] & 1 == 1) {
+            if signed_hits != expected_winding {
                 return Some(OverlapCheck::Overlap);
             }
         } else {
-            // Every ray grazed an edge or vertex: exact generalized winding number per shell.
+            // Every ray grazed an edge or vertex: exact net signed generalized winding number.
             work += tris.len() as u64;
             if work > budget {
                 return None;
             }
-            let mut wn: Vec<f64> = vec![0.0; nc];
+            let mut total_wn = 0.0_f64;
             for t in &tris {
                 let cj = t.tag_idx as usize;
-                if cj == ci || comp_vols[cj] <= 1e-12 {
+                if cj == ci || comp_vols[cj].abs() <= 1e-12 {
                     continue;
                 }
-                wn[cj] += tri_half_solid_angle(t, p);
+                total_wn += tri_half_solid_angle(t, p);
             }
-            let inv_2pi = 1.0 / (2.0 * PI);
-            if wn.iter().any(|w| (w * inv_2pi).abs() > 0.5) {
+            let net_winding = (total_wn / (2.0 * PI)).round() as i32;
+            if net_winding != expected_winding {
                 return Some(OverlapCheck::Overlap);
             }
         }
