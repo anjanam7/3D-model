@@ -1443,6 +1443,99 @@ fn extract_shell_submesh(mesh: &PolyMesh, face_indices: &[usize]) -> PolyMesh {
     sub
 }
 
+/// Heal collinear T-junction sliver faces (e.g. a 0-area triangle `(a, b, m)` bridging a split
+/// edge on an adjacent face) by splicing the collinear chain into the opposite face across `(b, a)`.
+/// Returns `Cow::Borrowed` with zero allocations when every face already has a valid normal.
+fn heal_collinear_step_faces<'a>(mesh: &'a PolyMesh) -> std::borrow::Cow<'a, PolyMesh> {
+    let has_degenerate = (0..mesh.faces.len()).any(|fi| {
+        mesh.faces[fi].verts.len() >= 3 && mesh.face_normal(fi).len_sq() < 0.5
+    });
+    if !has_degenerate {
+        return std::borrow::Cow::Borrowed(mesh);
+    }
+    let mut healed = mesh.clone();
+    let max_passes = healed.faces.len().max(1);
+    for _ in 0..max_passes {
+        let mut changed = false;
+        let nf = healed.faces.len();
+        for fi in 0..nf {
+            if healed.faces[fi].verts.len() < 3 || healed.face_normal(fi).len_sq() >= 0.5 {
+                continue;
+            }
+            let fv = healed.faces[fi].verts.clone();
+            let k = fv.len();
+            // Pick the longest edge (a -> b) of the collinear face as the span to splice into.
+            let mut best_i = 0usize;
+            let mut best_len_sq = -1.0f64;
+            for i in 0..k {
+                let d2 = (healed.verts[fv[(i + 1) % k]] - healed.verts[fv[i]]).len_sq();
+                if d2 > best_len_sq {
+                    best_len_sq = d2;
+                    best_i = i;
+                }
+            }
+            if best_len_sq <= 1e-30 {
+                continue;
+            }
+            let a = fv[best_i];
+            let b = fv[(best_i + 1) % k];
+            let pa = healed.verts[a];
+            let ab = healed.verts[b] - pa;
+            let collinear_tol = 1e-10 * best_len_sq * best_len_sq;
+            let all_collinear = fv
+                .iter()
+                .all(|&vi| (healed.verts[vi] - pa).cross(ab).len_sq() <= collinear_tol);
+            if !all_collinear {
+                continue;
+            }
+
+            // Require (a -> b) to belong solely to `fi` and (b -> a) to belong to a unique neighbor `fj`.
+            let mut fwd_cnt = 0usize;
+            let mut opp_hit: Option<(usize, usize)> = None;
+            let mut opp_cnt = 0usize;
+            for (fj, f) in healed.faces.iter().enumerate() {
+                let m = f.verts.len();
+                if m < 3 {
+                    continue;
+                }
+                for p in 0..m {
+                    let u = f.verts[p];
+                    let v = f.verts[(p + 1) % m];
+                    if u == a && v == b {
+                        fwd_cnt += 1;
+                    } else if u == b && v == a {
+                        opp_cnt += 1;
+                        opp_hit = Some((fj, p));
+                    }
+                }
+            if fwd_cnt > 1 || opp_cnt > 1 {
+                break;
+            }
+        }
+        if fwd_cnt != 1 || opp_cnt != 1 {
+                continue;
+            }
+            let Some((fj, pos)) = opp_hit else { continue };
+            if fj == fi || healed.face_normal(fj).len_sq() < 0.5 {
+                continue;
+            }
+            // Splice intermediate vertices `b -> ... -> a` into `fj` right after `pos`.
+            let mid_verts: smallvec::SmallVec<[usize; 4]> = (2..k)
+                .map(|step| fv[(best_i + step) % k])
+                .filter(|&vi| vi != a && vi != b)
+                .collect();
+            healed.faces[fj].verts.insert_many(pos + 1, mid_verts);
+            healed.faces[fi].verts.clear();
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    healed.faces.retain(|f| !f.verts.is_empty());
+    std::borrow::Cow::Owned(healed)
+}
+
 fn append_step_solids(
     mesh: &PolyMesh,
     solid_name: &str,
@@ -1452,6 +1545,8 @@ fn append_step_solids(
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Ok(Vec::new());
     }
+    let healed_cow = heal_collinear_step_faces(mesh);
+    let mesh = healed_cow.as_ref();
     let shells: Vec<_> = crate::boolean::connected_face_groups(mesh)
         .into_iter()
         .map(|faces| StepShell::new(mesh, faces))
@@ -1575,7 +1670,9 @@ fn append_step_solids(
         }
         let fnrm = nsum.normalized();
         if fnrm.len_sq() < 0.5 {
-            continue;
+            return Err(format!(
+                "STEP export: degenerate zero-area face in '{solid_name}' cannot form a closed shell"
+            ));
         }
         let mut ref_dir = None;
         for i in 0..n {
@@ -1606,7 +1703,9 @@ fn append_step_solids(
             oe_ids.push(oe_id);
         }
         if oe_ids.len() < 3 {
-            continue;
+            return Err(format!(
+                "STEP export: degenerate face loop (< 3 edges) in '{solid_name}' cannot form a closed shell"
+            ));
         }
         let el_id = alloc();
         let oe_list: Vec<String> = oe_ids.iter().map(|id| format!("#{id}")).collect();
