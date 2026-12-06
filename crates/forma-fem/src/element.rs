@@ -28,9 +28,7 @@ pub fn d_matrix(e: f64, nu: f64) -> [[f64; 6]; 6] {
     let mu = e / (2.0 * (1.0 + nu));
     let mut d = [[0.0; 6]; 6];
     for i in 0..3 {
-        for j in 0..3 {
-            d[i][j] = lambda;
-        }
+        d[i][..3].fill(lambda);
         d[i][i] = lambda + 2.0 * mu;
         d[i + 3][i + 3] = mu;
     }
@@ -126,7 +124,7 @@ fn solve_dense(mut a: Vec<Vec<f64>>, b: &mut [Vec<f64>]) {
     for col in 0..n {
         let piv = (col..n)
             .max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))
-            .unwrap();
+            .expect("col < n, so the pivot range is non-empty");
         a.swap(col, piv);
         b.swap(col, piv);
         let d = a[col][col];
@@ -178,7 +176,9 @@ pub fn hex8i_stiffness(e: f64, nu: f64, h: [f64; 3]) -> Vec<f64> {
         }
     }
     // X = Kaa^-1 Kau  (9 x 24)
-    let mut x: Vec<Vec<f64>> = (0..9).map(|i| (0..24).map(|j| kua[j][i]).collect()).collect();
+    let mut x: Vec<Vec<f64>> = (0..9)
+        .map(|i| (0..24).map(|j| kua[j][i]).collect())
+        .collect();
     solve_dense(kaa, &mut x);
     let mut k = vec![0.0; 576];
     for r in 0..24 {

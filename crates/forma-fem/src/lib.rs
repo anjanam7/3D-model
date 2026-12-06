@@ -70,7 +70,11 @@ pub enum PartChoice {
 }
 
 /// Evaluate a Forma-Pipe script and pick the part to analyse.
-pub fn load_forma_source(src: &str, label: &str, part: &PartChoice) -> Result<AnalysisInput, FemError> {
+pub fn load_forma_source(
+    src: &str,
+    label: &str,
+    part: &PartChoice,
+) -> Result<AnalysisInput, FemError> {
     let mut scene = Scene::new();
     scene.strict_manifold = false;
     eval_script(&mut scene, Dialect::Pipe, src).map_err(FemError::Lang)?;
@@ -91,21 +95,40 @@ pub fn load_forma_source(src: &str, label: &str, part: &PartChoice) -> Result<An
         }
     }
     .map_err(|e| FemError::Input(e.to_string()))?;
-    Ok(AnalysisInput { label: label.into(), mesh, unit: scene.unit, unit_from_source: true })
+    Ok(AnalysisInput {
+        label: label.into(),
+        mesh,
+        unit: scene.unit,
+        unit_from_source: true,
+    })
 }
 
 /// Load a `.forma` script or an `.stl` / `.obj` / `.glb` mesh.
 /// Mesh files carry no reliable unit; they default to millimetres (`unit` overrides).
 pub fn load_input(path: &str, part: &PartChoice) -> Result<AnalysisInput, FemError> {
     let p = Path::new(path);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let label = p.file_stem().and_then(|s| s.to_str()).unwrap_or("part").to_string();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let label = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("part")
+        .to_string();
     match ext.as_str() {
         "forma" => load_forma_source(&std::fs::read_to_string(p)?, &label, part),
         "stl" | "obj" | "glb" => {
             let bytes = std::fs::read(p)?;
-            let mesh = forma_core::import::import_mesh_bytes(&bytes, &ext).map_err(FemError::Input)?;
-            Ok(AnalysisInput { label, mesh, unit: Unit::Millimeter, unit_from_source: false })
+            let mesh =
+                forma_core::import::import_mesh_bytes(&bytes, &ext).map_err(FemError::Input)?;
+            Ok(AnalysisInput {
+                label,
+                mesh,
+                unit: Unit::Millimeter,
+                unit_from_source: false,
+            })
         }
         _ => Err(FemError::Input(format!(
             "unsupported input '{path}' (use .forma, .stl, .obj or .glb)"
@@ -131,17 +154,30 @@ pub fn parse_force(s: &str) -> Result<forma_core::math::Vec3, String> {
         .split(',')
         .map(|v| v.trim().parse::<f64>())
         .collect::<Result<_, _>>()
-        .map_err(|_| format!("invalid force '{s}' (expected fx,fy,fz with optional N/kN suffix)"))?;
+        .map_err(|_| {
+            format!("invalid force '{s}' (expected fx,fy,fz with optional N/kN suffix)")
+        })?;
     if parts.len() != 3 || parts.iter().any(|v| !v.is_finite()) {
         return Err(format!("invalid force '{s}' (expected fx,fy,fz)"));
     }
-    Ok(forma_core::math::Vec3::new(parts[0] * mult, parts[1] * mult, parts[2] * mult))
+    Ok(forma_core::math::Vec3::new(
+        parts[0] * mult,
+        parts[1] * mult,
+        parts[2] * mult,
+    ))
 }
 
 /// Parse a pressure like `1e5`, `100kPa`, `2.5MPa`, `3bar` or `50psi` into Pa.
 pub fn parse_pressure(s: &str) -> Result<f64, String> {
     let lower = s.trim().to_ascii_lowercase();
-    let units = [("gpa", 1e9), ("mpa", 1e6), ("kpa", 1e3), ("pa", 1.0), ("bar", 1e5), ("psi", 6_894.757)];
+    let units = [
+        ("gpa", 1e9),
+        ("mpa", 1e6),
+        ("kpa", 1e3),
+        ("pa", 1.0),
+        ("bar", 1e5),
+        ("psi", 6_894.757),
+    ];
     let (body, mult) = units
         .iter()
         .find_map(|(u, m)| lower.strip_suffix(u).map(|b| (b.trim().to_string(), *m)))
@@ -155,7 +191,10 @@ pub fn parse_pressure(s: &str) -> Result<f64, String> {
 
 /// Split `selector[:suffix]` at the last `:` when the suffix parses with `parse`;
 /// otherwise the whole string is the selector (so `tag:mount` still works).
-pub fn split_selector<T>(s: &str, parse: impl Fn(&str) -> Result<T, String>) -> Option<(String, T)> {
+pub fn split_selector<T>(
+    s: &str,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> Option<(String, T)> {
     let (sel, rest) = s.rsplit_once(':')?;
     parse(rest).ok().map(|v| (sel.trim().to_string(), v))
 }
@@ -170,7 +209,10 @@ pub fn parse_fixture(s: &str) -> Result<Fixture, String> {
         Ok([a.contains('x'), a.contains('y'), a.contains('z')])
     };
     match split_selector(s, parse_axes) {
-        Some((sel, axes)) if !sel.is_empty() => Ok(Fixture { selector: sel, axes }),
+        Some((sel, axes)) if !sel.is_empty() => Ok(Fixture {
+            selector: sel,
+            axes,
+        }),
         _ if s.trim().is_empty() => Err("empty fixture selector".into()),
         _ => Ok(Fixture::fixed(s.trim())),
     }
@@ -187,7 +229,10 @@ mod tests {
         assert_eq!(parse_pressure("2MPa").unwrap(), 2e6);
         assert_eq!(parse_pressure("3 bar").unwrap(), 3e5);
         let fx = parse_fixture("bottom:z").unwrap();
-        assert_eq!((fx.selector.as_str(), fx.axes), ("bottom", [false, false, true]));
+        assert_eq!(
+            (fx.selector.as_str(), fx.axes),
+            ("bottom", [false, false, true])
+        );
         let fx = parse_fixture("tag:mount").unwrap();
         assert_eq!((fx.selector.as_str(), fx.axes), ("tag:mount", [true; 3]));
         let (sel, v) = split_selector("tag:lid:0,0,-5", parse_force).unwrap();

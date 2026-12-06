@@ -2,7 +2,11 @@
 
 use forma_core::math::Vec3;
 use forma_core::Unit;
-use forma_fem::*;
+use forma_fem::{
+    get_material, list_materials, load_input, parse_fixture, parse_force, parse_pressure,
+    plot_mesh, split_selector, vtk_string, FemError, FemMaterial, FemSummary, Load, PartChoice,
+    PlotField, PlotInfo, StaticStudy, STANDARD_GRAVITY,
+};
 use serde::Serialize;
 use std::process;
 
@@ -95,10 +99,16 @@ fn main() {
 fn materials(json: bool) {
     let mats = list_materials();
     if json {
-        println!("{}", serde_json::to_string_pretty(&mats).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&mats).expect("materials serialize to JSON")
+        );
         return;
     }
-    println!("{:<18} {:>8} {:>6} {:>8} {:>8}  name", "id", "E[GPa]", "nu", "rho", "Sy[MPa]");
+    println!(
+        "{:<18} {:>8} {:>6} {:>8} {:>8}  name",
+        "id", "E[GPa]", "nu", "rho", "Sy[MPa]"
+    );
     for m in mats {
         println!(
             "{:<18} {:>8.1} {:>6.3} {:>8.0} {:>8.0}  {}",
@@ -156,7 +166,9 @@ fn run(args: &[String]) -> Result<i32, RunErr> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| -> Result<String, Usage> {
-            it.next().cloned().map_or_else(|| usage(format!("{name} needs a value")), Ok)
+            it.next()
+                .cloned()
+                .map_or_else(|| usage(format!("{name} needs a value")), Ok)
         };
         match a.as_str() {
             "--material" => material_id = val(a)?,
@@ -167,15 +179,23 @@ fn run(args: &[String]) -> Result<i32, RunErr> {
             "--fix" => fixtures.push(parse_fixture(&val(a)?).map_err(Usage)?),
             "--force" => {
                 let v = val(a)?;
-                let (sel, f) = split_selector(&v, parse_force)
-                    .ok_or_else(|| Usage(format!("--force expects <selector>:<fx,fy,fz>, got '{v}'")))?;
-                loads.push(Load::Force { selector: sel, force_n: f });
+                let (sel, f) = split_selector(&v, parse_force).ok_or_else(|| {
+                    Usage(format!("--force expects <selector>:<fx,fy,fz>, got '{v}'"))
+                })?;
+                loads.push(Load::Force {
+                    selector: sel,
+                    force_n: f,
+                });
             }
             "--pressure" => {
                 let v = val(a)?;
-                let (sel, p) = split_selector(&v, parse_pressure)
-                    .ok_or_else(|| Usage(format!("--pressure expects <selector>:<value>, got '{v}'")))?;
-                loads.push(Load::Pressure { selector: sel, pressure_pa: p });
+                let (sel, p) = split_selector(&v, parse_pressure).ok_or_else(|| {
+                    Usage(format!("--pressure expects <selector>:<value>, got '{v}'"))
+                })?;
+                loads.push(Load::Pressure {
+                    selector: sel,
+                    pressure_pa: p,
+                });
             }
             "--gravity" => gravity = true,
             "--res" => res = num(a, &val(a)?)? as usize,
@@ -191,7 +211,11 @@ fn run(args: &[String]) -> Result<i32, RunErr> {
             "--size" => size = num(a, &val(a)?)? as usize,
             "--deform" => {
                 let v = val(a)?;
-                deform = if v == "auto" { None } else { Some(num("--deform", &v)?) };
+                deform = if v == "auto" {
+                    None
+                } else {
+                    Some(num("--deform", &v)?)
+                };
             }
             "--json" => json = true,
             s if s.starts_with("--") => return Err(Usage(format!("unknown option '{s}'")).into()),
@@ -252,12 +276,14 @@ fn run(args: &[String]) -> Result<i32, RunErr> {
     if render.is_some() || glb.is_some() {
         let (plot, info) = plot_mesh(&result, &src.mesh, plot_field, deform);
         if let Some(path) = &render {
-            let png = forma_core::render::render_quad_png_bytes(&plot, size).map_err(FemError::Input)?;
+            let png =
+                forma_core::render::render_quad_png_bytes(&plot, size).map_err(FemError::Input)?;
             std::fs::write(path, png).map_err(FemError::Io)?;
             outputs.push(path.clone());
         }
         if let Some(path) = &glb {
-            let bytes = forma_core::export::write_glb_bytes_with_unit(&plot, true, src.unit).map_err(FemError::Input)?;
+            let bytes = forma_core::export::write_glb_bytes_with_unit(&plot, true, src.unit)
+                .map_err(FemError::Input)?;
             std::fs::write(path, bytes).map_err(FemError::Io)?;
             outputs.push(path.clone());
         }
@@ -269,8 +295,16 @@ fn run(args: &[String]) -> Result<i32, RunErr> {
     }
 
     if json {
-        let out = JsonOut { input: &input, summary: s, plot: plot_info.as_ref(), outputs };
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        let out = JsonOut {
+            input: &input,
+            summary: s,
+            plot: plot_info.as_ref(),
+            outputs,
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).expect("summary serializes to JSON")
+        );
     } else {
         print_report(&input, s, plot_info.as_ref(), &outputs);
     }
@@ -302,10 +336,23 @@ fn print_report(input: &str, s: &FemSummary, plot: Option<&PlotInfo>, outputs: &
         s.element_size[0], s.element_size[1], s.unit, s.element_shapes, s.grid[0], s.grid[1], s.grid[2], s.elements, s.nodes, s.dofs, s.volume_ratio, s.mass_kg
     );
     for f in &s.fixtures {
-        println!("fixture {} [{}]: faces={} nodes={}", f.selector, f.axes.as_deref().unwrap_or(""), f.faces, f.nodes);
+        println!(
+            "fixture {} [{}]: faces={} nodes={}",
+            f.selector,
+            f.axes.as_deref().unwrap_or(""),
+            f.faces,
+            f.nodes
+        );
     }
     for l in &s.loads {
-        println!("{} {}: faces={} nodes={} F={} N", l.kind, l.selector, l.faces, l.nodes, v3(l.force_n.unwrap_or_default()));
+        println!(
+            "{} {}: faces={} nodes={} F={} N",
+            l.kind,
+            l.selector,
+            l.faces,
+            l.nodes,
+            v3(l.force_n.unwrap_or_default())
+        );
     }
     if let Some(g) = s.gravity_m_s2 {
         println!("gravity: {} m/s2", v3(g));
@@ -314,7 +361,11 @@ fn print_report(input: &str, s: &FemSummary, plot: Option<&PlotInfo>, outputs: &
         "solve: PCG iters={} rel_res={:.2e} {} [{:.1} ms]",
         s.iterations,
         s.relative_residual,
-        if s.converged { "converged" } else { "NOT converged" },
+        if s.converged {
+            "converged"
+        } else {
+            "NOT converged"
+        },
         s.solve_ms
     );
     println!(
@@ -323,14 +374,22 @@ fn print_report(input: &str, s: &FemSummary, plot: Option<&PlotInfo>, outputs: &
         v3(s.reaction_force_n),
         s.equilibrium_error
     );
-    println!("max |u| = {:.5} mm at {}", s.max_displacement_mm, v3(s.max_displacement_at));
+    println!(
+        "max |u| = {:.5} mm at {}",
+        s.max_displacement_mm,
+        v3(s.max_displacement_at)
+    );
     println!(
         "max von Mises = {:.3} MPa (element peak {:.3} MPa) at {}",
         s.max_von_mises_mpa,
         s.max_von_mises_element_mpa,
         v3(s.max_von_mises_at)
     );
-    println!("min FOS = {:.3} (yield {:.1} MPa)", s.min_factor_of_safety, m.yield_strength_pa / 1e6);
+    println!(
+        "min FOS = {:.3} (yield {:.1} MPa)",
+        s.min_factor_of_safety,
+        m.yield_strength_pa / 1e6
+    );
     if let Some(p) = plot {
         let bands: Vec<String> = p
             .legend
@@ -343,7 +402,10 @@ fn print_report(input: &str, s: &FemSummary, plot: Option<&PlotInfo>, outputs: &
                 }
             })
             .collect();
-        println!("plot: {} deform_scale={:.3} tris={}", p.field, p.deformation_scale, p.triangles);
+        println!(
+            "plot: {} deform_scale={:.3} tris={}",
+            p.field, p.deformation_scale, p.triangles
+        );
         println!("legend: {}", bands.join(" "));
     }
     for w in &s.warnings {

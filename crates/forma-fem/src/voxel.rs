@@ -122,7 +122,12 @@ impl VoxelMesh {
 
     /// Smallest and largest cell edge in use.
     pub fn h_range(&self) -> (f64, f64) {
-        self.shapes.iter().flatten().fold((f64::INFINITY, 0.0f64), |(lo, hi), &v| (lo.min(v), hi.max(v)))
+        self.shapes
+            .iter()
+            .flatten()
+            .fold((f64::INFINITY, 0.0f64), |(lo, hi), &v| {
+                (lo.min(v), hi.max(v))
+            })
     }
 
     /// Longest cell edge in use.
@@ -164,7 +169,7 @@ impl VoxelMesh {
                         let d = (pa[0] - centre(0, i)).powi(2)
                             + (pa[1] - centre(1, j)).powi(2)
                             + (pa[2] - centre(2, k)).powi(2);
-                        if best.map_or(true, |(bd, _)| d < bd) {
+                        if best.is_none_or(|(bd, _)| d < bd) {
                             best = Some((d, c as usize));
                         }
                     }
@@ -242,11 +247,11 @@ fn axis_coords(lo: f64, hi: f64, mut planes: Vec<f64>, h0: f64) -> Vec<f64> {
     planes.sort_by(|a, b| a.total_cmp(b));
     let mut keys = vec![lo];
     for p in planes {
-        if p - keys.last().unwrap() >= tol {
+        if p - keys.last().expect("keys starts with lo") >= tol {
             keys.push(p);
         }
     }
-    if hi - keys.last().unwrap() < tol && keys.len() > 1 {
+    if hi - keys.last().expect("keys starts with lo") < tol && keys.len() > 1 {
         keys.pop();
     }
     keys.push(hi);
@@ -254,7 +259,11 @@ fn axis_coords(lo: f64, hi: f64, mut planes: Vec<f64>, h0: f64) -> Vec<f64> {
     for w in keys.windows(2) {
         let n = ((w[1] - w[0]) / h0).round().max(1.0) as usize;
         for s in 1..=n {
-            out.push(if s == n { w[1] } else { w[0] + (w[1] - w[0]) * s as f64 / n as f64 });
+            out.push(if s == n {
+                w[1]
+            } else {
+                w[0] + (w[1] - w[0]) * s as f64 / n as f64
+            });
         }
     }
     out
@@ -289,18 +298,28 @@ pub fn voxelize(mesh: &PolyMesh, resolution: usize) -> Result<VoxelMesh, String>
     }
     let lo = [bb.min.x, bb.min.y, bb.min.z];
     let hi = [bb.max.x, bb.max.y, bb.max.z];
-    let coords: [Vec<f64>; 3] = [0, 1, 2].map(|a| axis_coords(lo[a], hi[a], std::mem::take(&mut planes[a]), h0));
-    let dims = [coords[0].len() - 1, coords[1].len() - 1, coords[2].len() - 1];
+    let coords: [Vec<f64>; 3] =
+        [0, 1, 2].map(|a| axis_coords(lo[a], hi[a], std::mem::take(&mut planes[a]), h0));
+    let dims = [
+        coords[0].len() - 1,
+        coords[1].len() - 1,
+        coords[2].len() - 1,
+    ];
     let total = dims[0] * dims[1] * dims[2];
     if total > 16_000_000 {
-        return Err(format!("grid {}x{}x{} is too large; lower --res", dims[0], dims[1], dims[2]));
+        return Err(format!(
+            "grid {}x{}x{} is too large; lower --res",
+            dims[0], dims[1], dims[2]
+        ));
     }
 
     // Fine sub-sample centres per axis.
     let fine: [Vec<f64>; 3] = [0, 1, 2].map(|a| {
         let c = &coords[a];
         (0..dims[a])
-            .flat_map(|i| (0..SUB).map(move |s| c[i] + (c[i + 1] - c[i]) * (s as f64 + 0.5) / SUB as f64))
+            .flat_map(|i| {
+                (0..SUB).map(move |s| c[i] + (c[i + 1] - c[i]) * (s as f64 + 0.5) / SUB as f64)
+            })
             .collect()
     });
     let fdims = [fine[0].len(), fine[1].len(), fine[2].len()];
@@ -374,7 +393,10 @@ pub fn voxelize(mesh: &PolyMesh, resolution: usize) -> Result<VoxelMesh, String>
             .windows(2)
             .map(|w| {
                 let d = w[1] - w[0];
-                match vals.iter().position(|&v| (v - d).abs() <= 1e-9 * d.abs().max(1e-300)) {
+                match vals
+                    .iter()
+                    .position(|&v| (v - d).abs() <= 1e-9 * d.abs().max(1e-300))
+                {
                     Some(i) => i as u16,
                     None => {
                         vals.push(d);
@@ -411,7 +433,11 @@ pub fn voxelize(mesh: &PolyMesh, resolution: usize) -> Result<VoxelMesh, String>
                 fill.push(fraction[g]);
                 let key = [cls[0][i], cls[1][j], cls[2][k]];
                 let sid = *shape_ids.entry(key).or_insert_with(|| {
-                    shapes.push([vals[0][key[0] as usize], vals[1][key[1] as usize], vals[2][key[2] as usize]]);
+                    shapes.push([
+                        vals[0][key[0] as usize],
+                        vals[1][key[1] as usize],
+                        vals[2][key[2] as usize],
+                    ]);
                     (shapes.len() - 1) as u16
                 });
                 shape_of.push(sid);
@@ -456,11 +482,20 @@ pub fn voxelize(mesh: &PolyMesh, resolution: usize) -> Result<VoxelMesh, String>
                 continue;
             }
             let loc = CELL_FACES[side];
-            let nodes = [cells[c][loc[0]], cells[c][loc[1]], cells[c][loc[2]], cells[c][loc[3]]];
+            let nodes = [
+                cells[c][loc[0]],
+                cells[c][loc[1]],
+                cells[c][loc[2]],
+                cells[c][loc[3]],
+            ];
             for &n in &nodes {
                 node_boundary_count[n as usize] += 1;
             }
-            boundary.push(BoundaryQuad { cell: c as u32, side: side as u8, nodes });
+            boundary.push(BoundaryQuad {
+                cell: c as u32,
+                side: side as u8,
+                nodes,
+            });
         }
     }
 
@@ -503,16 +538,25 @@ mod tests {
         // Plate + offset arm: the arm's top/bottom (z = 0.0637, 0.1637) are not
         // multiples of the cell size but must still be grid planes.
         let mut s = Scene::new();
-        s.add_box("p", 0.1, 0.4, 0.4, Vec3::new(0.05, 0.0, 0.0)).unwrap();
-        s.add_box("a", 1.0, 0.1, 0.1, Vec3::new(0.6, 0.0, 0.0137)).unwrap();
+        s.add_box("p", 0.1, 0.4, 0.4, Vec3::new(0.05, 0.0, 0.0))
+            .unwrap();
+        s.add_box("a", 1.0, 0.1, 0.1, Vec3::new(0.6, 0.0, 0.0137))
+            .unwrap();
         let mut m = (**s.get_part("p").unwrap()).clone();
         m.append_mesh(s.get_part("a").unwrap());
         let v = voxelize(&m, 44).unwrap();
         for z in [-0.0363, 0.0637] {
-            assert!(v.coords[2].iter().any(|&c| (c - z).abs() < 1e-12), "missing plane z={z}");
+            assert!(
+                v.coords[2].iter().any(|&c| (c - z).abs() < 1e-12),
+                "missing plane z={z}"
+            );
         }
         let exact = 0.1 * 0.4 * 0.4 + 1.0 * 0.1 * 0.1;
-        assert!((v.volume() / exact - 1.0).abs() < 1e-9, "ratio {}", v.volume() / exact);
+        assert!(
+            (v.volume() / exact - 1.0).abs() < 1e-9,
+            "ratio {}",
+            v.volume() / exact
+        );
         assert!(v.fill.iter().all(|&f| f == 1.0));
     }
 
@@ -523,6 +567,10 @@ mod tests {
         let m = s.get_part("s").unwrap();
         let exact = m.signed_volume().abs();
         let v = voxelize(m, 60).unwrap();
-        assert!((v.volume() / exact - 1.0).abs() < 0.03, "ratio {}", v.volume() / exact);
+        assert!(
+            (v.volume() / exact - 1.0).abs() < 0.03,
+            "ratio {}",
+            v.volume() / exact
+        );
     }
 }

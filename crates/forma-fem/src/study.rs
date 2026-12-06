@@ -26,7 +26,10 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn fixed(selector: &str) -> Self {
-        Self { selector: selector.into(), axes: [true; 3] }
+        Self {
+            selector: selector.into(),
+            axes: [true; 3],
+        }
     }
 }
 
@@ -206,10 +209,19 @@ struct SurfaceProximity {
 impl SurfaceProximity {
     fn build(mesh: &PolyMesh, vox: &VoxelMesh, radius: f64) -> Self {
         let bin = 2.0 * vox.h_max();
-        let ext = |a: usize| (vox.coords[a][0], *vox.coords[a].last().unwrap());
+        let ext = |a: usize| {
+            (
+                vox.coords[a][0],
+                *vox.coords[a]
+                    .last()
+                    .expect("every axis has >= 2 grid planes"),
+            )
+        };
         let o = Vec3::new(ext(0).0, ext(1).0, ext(2).0) - Vec3::new(radius, radius, radius);
-        let nb = [0, 1, 2].map(|a| ((ext(a).1 - ext(a).0 + 2.0 * radius) / bin).ceil() as usize + 1);
-        let bin_of = |v: f64, o: f64, n: usize| (((v - o) / bin).floor().max(0.0) as usize).min(n - 1);
+        let nb =
+            [0, 1, 2].map(|a| ((ext(a).1 - ext(a).0 + 2.0 * radius) / bin).ceil() as usize + 1);
+        let bin_of =
+            |v: f64, o: f64, n: usize| (((v - o) / bin).floor().max(0.0) as usize).min(n - 1);
         let mut bins: HashMap<usize, Vec<(usize, [Vec3; 3])>> = HashMap::new();
         for fi in 0..mesh.faces.len() {
             for t in mesh.triangulate_face(fi) {
@@ -219,7 +231,9 @@ impl SurfaceProximity {
                 for k in bin_of(lo.z, o.z, nb[2])..=bin_of(hi.z, o.z, nb[2]) {
                     for j in bin_of(lo.y, o.y, nb[1])..=bin_of(hi.y, o.y, nb[1]) {
                         for i in bin_of(lo.x, o.x, nb[0])..=bin_of(hi.x, o.x, nb[0]) {
-                            bins.entry((k * nb[1] + j) * nb[0] + i).or_default().push((fi, tri));
+                            bins.entry((k * nb[1] + j) * nb[0] + i)
+                                .or_default()
+                                .push((fi, tri));
                         }
                     }
                 }
@@ -231,8 +245,11 @@ impl SurfaceProximity {
                 continue;
             }
             let p = vox.node_pos[n];
-            let key = (bin_of(p.z, o.z, nb[2]) * nb[1] + bin_of(p.y, o.y, nb[1])) * nb[0] + bin_of(p.x, o.x, nb[0]);
-            let Some(cands) = bins.get(&key) else { continue };
+            let key = (bin_of(p.z, o.z, nb[2]) * nb[1] + bin_of(p.y, o.y, nb[1])) * nb[0]
+                + bin_of(p.x, o.x, nb[0]);
+            let Some(cands) = bins.get(&key) else {
+                continue;
+            };
             let mut best = f64::INFINITY;
             let mut faces: Vec<(usize, f64)> = Vec::new();
             for (fi, tri) in cands {
@@ -276,7 +293,9 @@ fn select_faces(mesh: &PolyMesh, selector: &str) -> Result<Vec<usize>, FemError>
     let sel = FaceSelector::parse_simple(selector).map_err(FemError::Selector)?;
     let faces = sel.select(mesh);
     if faces.is_empty() {
-        return Err(FemError::Selector(format!("selector '{selector}' matched no faces")));
+        return Err(FemError::Selector(format!(
+            "selector '{selector}' matched no faces"
+        )));
     }
     Ok(faces)
 }
@@ -297,10 +316,14 @@ impl StaticStudy {
         let t0 = Instant::now();
         self.material.validate().map_err(FemError::Input)?;
         if self.fixtures.is_empty() {
-            return Err(FemError::Input("a static study needs at least one fixture (--fix)".into()));
+            return Err(FemError::Input(
+                "a static study needs at least one fixture (--fix)".into(),
+            ));
         }
         if self.loads.is_empty() && self.gravity.is_none() {
-            return Err(FemError::Input("a static study needs at least one load (--force, --pressure or --gravity)".into()));
+            return Err(FemError::Input(
+                "a static study needs at least one load (--force, --pressure or --gravity)".into(),
+            ));
         }
         let mut warnings = Vec::new();
         let mpu = self.unit.meters_per_unit();
@@ -309,12 +332,20 @@ impl StaticStudy {
 
         let vox = voxelize(&surface, self.resolution).map_err(FemError::Mesh)?;
         let (h_min, h) = vox.h_range();
-        let shapes_m: Vec<[f64; 3]> = vox.shapes.iter().map(|s| [s[0] * mpu, s[1] * mpu, s[2] * mpu]).collect();
+        let shapes_m: Vec<[f64; 3]> = vox
+            .shapes
+            .iter()
+            .map(|s| [s[0] * mpu, s[1] * mpu, s[2] * mpu])
+            .collect();
         let n_nodes = vox.n_nodes();
         let ndof = 3 * n_nodes;
 
         let exact_vol = surface.signed_volume().abs();
-        let volume_ratio = if exact_vol > 0.0 { vox.volume() / exact_vol } else { f64::NAN };
+        let volume_ratio = if exact_vol > 0.0 {
+            vox.volume() / exact_vol
+        } else {
+            f64::NAN
+        };
         if !(0.9..=1.1).contains(&volume_ratio) {
             warnings.push(format!(
                 "voxel volume is {:.1}% of the part volume: features are thin relative to h={h:.4}; raise --res",
@@ -380,8 +411,12 @@ impl StaticStudy {
             let total_area: f64 = faces.iter().map(|&fi| area_m2(fi)).sum();
             let face_force = |fi: usize| -> Vec3 {
                 match load {
-                    Load::Force { force_n, .. } => *force_n * (area_m2(fi) / total_area.max(1e-300)),
-                    Load::Pressure { pressure_pa, .. } => surface.face_normal(fi) * (-pressure_pa * area_m2(fi)),
+                    Load::Force { force_n, .. } => {
+                        *force_n * (area_m2(fi) / total_area.max(1e-300))
+                    }
+                    Load::Pressure { pressure_pa, .. } => {
+                        surface.face_normal(fi) * (-pressure_pa * area_m2(fi))
+                    }
                 }
             };
             // Group nodes by their nearest selected face; weight by exposed-quad
@@ -416,11 +451,14 @@ impl StaticStudy {
                                     .total_cmp(&(vox.node_pos[b.0 as usize] - c).len_sq())
                             })
                             .map(|x| x.0)
-                            .unwrap();
+                            .expect("selector resolved to >= 1 node above");
                         vec![n]
                     }
                 };
-                let wsum: f64 = targets.iter().map(|&n| weight[n as usize].max(1) as f64).sum();
+                let wsum: f64 = targets
+                    .iter()
+                    .map(|&n| weight[n as usize].max(1) as f64)
+                    .sum();
                 for &n in &targets {
                     let w = weight[n as usize].max(1) as f64 / wsum;
                     let b = 3 * n as usize;
@@ -473,7 +511,11 @@ impl StaticStudy {
         }
         for (ci, axes) in comp_fixed.iter().enumerate() {
             if axes.iter().any(|a| !a) {
-                let missing: String = ["x", "y", "z"].iter().zip(axes).filter_map(|(l, a)| (!a).then_some(*l)).collect();
+                let missing: String = ["x", "y", "z"]
+                    .iter()
+                    .zip(axes)
+                    .filter_map(|(l, a)| (!a).then_some(*l))
+                    .collect();
                 return Err(FemError::Unstable(format!(
                     "body {} of {n_comp} is not restrained along {missing}: the model can move as a rigid body; add a fixture on it",
                     ci + 1
@@ -487,8 +529,18 @@ impl StaticStudy {
         // ---- solve
         let e = self.material.youngs_modulus_pa;
         let nu = self.material.poisson_ratio;
-        let ke: Vec<f64> = shapes_m.iter().flat_map(|&s| hex8i_stiffness(e, nu, s)).collect();
-        let sys = System { cells: &vox.cells, ke: &ke, shape_of: &vox.shape_of, scale: &vox.fill, ndof, fixed: &fixed };
+        let ke: Vec<f64> = shapes_m
+            .iter()
+            .flat_map(|&s| hex8i_stiffness(e, nu, s))
+            .collect();
+        let sys = System {
+            cells: &vox.cells,
+            ke: &ke,
+            shape_of: &vox.shape_of,
+            scale: &vox.fill,
+            ndof,
+            fixed: &fixed,
+        };
         let ts = Instant::now();
         let (u, stats): (Vec<f64>, SolveStats) = sys.pcg(&f, self.tolerance, self.max_iterations);
         let solve_ms = ts.elapsed().as_secs_f64() * 1e3;
@@ -520,7 +572,10 @@ impl StaticStudy {
 
         // ---- stresses
         let dm = d_matrix(e, nu);
-        let b0: Vec<[[f64; 24]; 6]> = shapes_m.iter().map(|&s| b_compatible([0.0; 3], s)).collect();
+        let b0: Vec<[[f64; 24]; 6]> = shapes_m
+            .iter()
+            .map(|&s| b_compatible([0.0; 3], s))
+            .collect();
         let mut stress = Vec::with_capacity(vox.n_cells());
         let mut evm = Vec::with_capacity(vox.n_cells());
         // Node averages prefer cells that are at least half solid: sliver cells at the
@@ -581,10 +636,23 @@ impl StaticStudy {
             }
         }
         // Unaveraged peak over cells that are at least half solid (sliver cells are excluded).
-        let emax = evm.iter().zip(&vox.fill).filter(|(_, &phi)| phi >= SOLID).map(|(v, _)| *v).fold(0.0, f64::max);
-        let fos = if vmax > 0.0 { self.material.yield_strength_pa / vmax } else { f64::INFINITY };
+        let emax = evm
+            .iter()
+            .zip(&vox.fill)
+            .filter(|(_, &phi)| phi >= SOLID)
+            .map(|(v, _)| *v)
+            .fold(0.0, f64::max);
+        let fos = if vmax > 0.0 {
+            self.material.yield_strength_pa / vmax
+        } else {
+            f64::INFINITY
+        };
         if fos < 1.0 {
-            warnings.push(format!("peak von Mises exceeds yield ({:.1} MPa > {:.1} MPa): FOS < 1", vmax / 1e6, self.material.yield_strength_pa / 1e6));
+            warnings.push(format!(
+                "peak von Mises exceeds yield ({:.1} MPa > {:.1} MPa): FOS < 1",
+                vmax / 1e6,
+                self.material.yield_strength_pa / 1e6
+            ));
         }
 
         let summary = FemSummary {

@@ -38,16 +38,28 @@ impl FemMaterial {
     pub fn validate(&self) -> Result<(), String> {
         let ok = |v: f64| v.is_finite() && v > 0.0;
         if !ok(self.youngs_modulus_pa) {
-            return Err(format!("Young's modulus must be > 0, got {}", self.youngs_modulus_pa));
+            return Err(format!(
+                "Young's modulus must be > 0, got {}",
+                self.youngs_modulus_pa
+            ));
         }
-        if !(self.poisson_ratio.is_finite() && self.poisson_ratio > -1.0 && self.poisson_ratio < 0.5) {
-            return Err(format!("Poisson's ratio must be in (-1, 0.5), got {}", self.poisson_ratio));
+        if !(self.poisson_ratio.is_finite()
+            && self.poisson_ratio > -1.0
+            && self.poisson_ratio < 0.5)
+        {
+            return Err(format!(
+                "Poisson's ratio must be in (-1, 0.5), got {}",
+                self.poisson_ratio
+            ));
         }
         if !(self.density_kg_m3.is_finite() && self.density_kg_m3 >= 0.0) {
             return Err(format!("density must be >= 0, got {}", self.density_kg_m3));
         }
         if !ok(self.yield_strength_pa) {
-            return Err(format!("yield strength must be > 0, got {}", self.yield_strength_pa));
+            return Err(format!(
+                "yield strength must be > 0, got {}",
+                self.yield_strength_pa
+            ));
         }
         Ok(())
     }
@@ -56,11 +68,46 @@ impl FemMaterial {
 /// Built-in material library: (id, aliases, constructor args).
 pub fn list_materials() -> Vec<FemMaterial> {
     vec![
-        FemMaterial::new("steel_s235", "Structural steel S235", 210.0, 0.30, 7850.0, 235.0),
-        FemMaterial::new("stainless_304", "Stainless steel AISI 304", 193.0, 0.29, 8000.0, 215.0),
-        FemMaterial::new("aluminum_6061_t6", "Aluminium 6061-T6", 68.9, 0.33, 2700.0, 276.0),
-        FemMaterial::new("titanium_ti6al4v", "Titanium Ti-6Al-4V (annealed)", 113.8, 0.342, 4430.0, 880.0),
-        FemMaterial::new("pla", "PLA (bulk, printed parts are weaker)", 3.5, 0.36, 1240.0, 50.0),
+        FemMaterial::new(
+            "steel_s235",
+            "Structural steel S235",
+            210.0,
+            0.30,
+            7850.0,
+            235.0,
+        ),
+        FemMaterial::new(
+            "stainless_304",
+            "Stainless steel AISI 304",
+            193.0,
+            0.29,
+            8000.0,
+            215.0,
+        ),
+        FemMaterial::new(
+            "aluminum_6061_t6",
+            "Aluminium 6061-T6",
+            68.9,
+            0.33,
+            2700.0,
+            276.0,
+        ),
+        FemMaterial::new(
+            "titanium_ti6al4v",
+            "Titanium Ti-6Al-4V (annealed)",
+            113.8,
+            0.342,
+            4430.0,
+            880.0,
+        ),
+        FemMaterial::new(
+            "pla",
+            "PLA (bulk, printed parts are weaker)",
+            3.5,
+            0.36,
+            1240.0,
+            50.0,
+        ),
         FemMaterial::new("abs", "ABS (bulk)", 2.1, 0.35, 1040.0, 40.0),
         FemMaterial::new("petg", "PETG (bulk)", 2.0, 0.38, 1270.0, 50.0),
         FemMaterial::new("nylon_pa12", "Nylon PA12 (SLS)", 1.7, 0.39, 1010.0, 48.0),

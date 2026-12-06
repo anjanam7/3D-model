@@ -24,7 +24,14 @@ pub struct SolveStats {
     pub converged: bool,
 }
 
-fn element_matvec(ke_all: &[f64], shape_of: &[u16], cells: &[[u32; 8]], scale: &[f64], x: &[f64], y: &mut [f64]) {
+fn element_matvec(
+    ke_all: &[f64],
+    shape_of: &[u16],
+    cells: &[[u32; 8]],
+    scale: &[f64],
+    x: &[f64],
+    y: &mut [f64],
+) {
     let mut ue = [0.0f64; 24];
     for ((nodes, &sc), &sid) in cells.iter().zip(scale).zip(shape_of) {
         let ke = &ke_all[sid as usize * 576..sid as usize * 576 + 576];
@@ -53,7 +60,9 @@ impl<'a> System<'a> {
         if self.cells.len() < 4_000 {
             1
         } else {
-            std::thread::available_parallelism().map_or(1, |n| n.get()).min(16)
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(16)
         }
     }
 
@@ -121,10 +130,21 @@ impl<'a> System<'a> {
         let minv = self.jacobi();
         let mut scratch = Vec::new();
         let mut u = vec![0.0; n];
-        let mut r: Vec<f64> = f.iter().zip(self.fixed).map(|(&v, &fx)| if fx { 0.0 } else { v }).collect();
+        let mut r: Vec<f64> = f
+            .iter()
+            .zip(self.fixed)
+            .map(|(&v, &fx)| if fx { 0.0 } else { v })
+            .collect();
         let fnorm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
         if fnorm == 0.0 {
-            return (u, SolveStats { iterations: 0, relative_residual: 0.0, converged: true });
+            return (
+                u,
+                SolveStats {
+                    iterations: 0,
+                    relative_residual: 0.0,
+                    converged: true,
+                },
+            );
         }
         let mut z: Vec<f64> = r.iter().zip(&minv).map(|(a, b)| a * b).collect();
         let mut p = z.clone();
@@ -136,7 +156,14 @@ impl<'a> System<'a> {
             let pq: f64 = p.iter().zip(&q).map(|(a, b)| a * b).sum();
             if pq <= 0.0 || !pq.is_finite() {
                 // Singular direction: an unconstrained rigid-body mode.
-                return (u, SolveStats { iterations: it, relative_residual: rel, converged: false });
+                return (
+                    u,
+                    SolveStats {
+                        iterations: it,
+                        relative_residual: rel,
+                        converged: false,
+                    },
+                );
             }
             let alpha = rz / pq;
             for i in 0..n {
@@ -145,7 +172,14 @@ impl<'a> System<'a> {
             }
             rel = r.iter().map(|v| v * v).sum::<f64>().sqrt() / fnorm;
             if rel < tol {
-                return (u, SolveStats { iterations: it, relative_residual: rel, converged: true });
+                return (
+                    u,
+                    SolveStats {
+                        iterations: it,
+                        relative_residual: rel,
+                        converged: true,
+                    },
+                );
             }
             for i in 0..n {
                 z[i] = r[i] * minv[i];
@@ -157,6 +191,13 @@ impl<'a> System<'a> {
                 p[i] = z[i] + beta * p[i];
             }
         }
-        (u, SolveStats { iterations: max_iter, relative_residual: rel, converged: false })
+        (
+            u,
+            SolveStats {
+                iterations: max_iter,
+                relative_residual: rel,
+                converged: false,
+            },
+        )
     }
 }

@@ -7,12 +7,13 @@ use forma_fem::*;
 
 fn bar(lx: f64, ly: f64, lz: f64) -> PolyMesh {
     let mut s = Scene::new();
-    s.add_box("b", lx, ly, lz, Vec3::ZERO).unwrap();
-    (**s.get_part("b").unwrap()).clone()
+    s.add_box("b", lx, ly, lz, Vec3::ZERO)
+        .expect("box is valid");
+    (**s.get_part("b").expect("part was just added")).clone()
 }
 
 fn steel() -> FemMaterial {
-    get_material("steel").unwrap()
+    get_material("steel").expect("steel is in the library")
 }
 
 fn rel(a: f64, b: f64) -> f64 {
@@ -26,7 +27,10 @@ fn axial_bar_matches_fl_over_ea() {
     let mut st = StaticStudy::new(steel(), Unit::Millimeter);
     st.resolution = 40;
     st.fixtures.push(Fixture::fixed("left"));
-    st.loads.push(Load::Force { selector: "right".into(), force_n: Vec3::new(10_000.0, 0.0, 0.0) });
+    st.loads.push(Load::Force {
+        selector: "right".into(),
+        force_n: Vec3::new(10_000.0, 0.0, 0.0),
+    });
     let r = st.run(&mesh).unwrap();
     let s = &r.summary;
     assert!(s.converged);
@@ -34,15 +38,19 @@ fn axial_bar_matches_fl_over_ea() {
     let area = 1e-4;
     let delta_mm = 10_000.0 * 0.1 / (e * area) * 1e3;
     // Fixed-end Poisson restraint stiffens slightly; tip displacement within 2 %.
-    assert!(rel(s.max_displacement_mm, delta_mm) < 0.02, "u={} exact={}", s.max_displacement_mm, delta_mm);
+    assert!(
+        rel(s.max_displacement_mm, delta_mm) < 0.02,
+        "u={} exact={}",
+        s.max_displacement_mm,
+        delta_mm
+    );
     // Mid-span stress is the uniform F/A = 100 MPa.
-    let mid = r
-        .mesh
-        .cell_ijk
-        .iter()
-        .position(|c| c[0] == 20)
-        .unwrap();
-    assert!(rel(r.element_stress_pa[mid][0], 100e6) < 0.01, "sxx={}", r.element_stress_pa[mid][0]);
+    let mid = r.mesh.cell_ijk.iter().position(|c| c[0] == 20).unwrap();
+    assert!(
+        rel(r.element_stress_pa[mid][0], 100e6) < 0.01,
+        "sxx={}",
+        r.element_stress_pa[mid][0]
+    );
     // Reactions balance the load.
     assert!(s.equilibrium_error < 1e-6);
     assert!(rel(s.reaction_force_n[0], -10_000.0) < 1e-6);
@@ -55,7 +63,10 @@ fn cantilever_tip_deflection_matches_timoshenko() {
     let mut st = StaticStudy::new(steel(), Unit::Meter);
     st.resolution = 40; // 4 elements through the depth
     st.fixtures.push(Fixture::fixed("left"));
-    st.loads.push(Load::Force { selector: "right".into(), force_n: Vec3::new(0.0, 0.0, -1000.0) });
+    st.loads.push(Load::Force {
+        selector: "right".into(),
+        force_n: Vec3::new(0.0, 0.0, -1000.0),
+    });
     let r = st.run(&mesh).unwrap();
     let m = steel();
     let i = 0.1f64.powi(4) / 12.0;
@@ -102,7 +113,10 @@ fn pressure_resultant_is_p_times_area_into_face() {
     st.fixtures.push(parse_fixture("bottom:z").unwrap());
     st.fixtures.push(parse_fixture("left:x").unwrap());
     st.fixtures.push(parse_fixture("front:y").unwrap());
-    st.loads.push(Load::Pressure { selector: "top".into(), pressure_pa: 1e5 });
+    st.loads.push(Load::Pressure {
+        selector: "top".into(),
+        pressure_pa: 1e5,
+    });
     let r = st.run(&mesh).unwrap();
     let f = r.summary.loads[0].force_n.unwrap();
     assert!(rel(f[2], -1000.0) < 1e-9, "{f:?}");
@@ -120,20 +134,30 @@ fn pressure_resultant_is_p_times_area_into_face() {
 fn unrestrained_body_is_reported_not_solved() {
     let mut s = Scene::new();
     s.add_box("a", 1.0, 0.2, 0.2, Vec3::ZERO).unwrap();
-    s.add_box("b", 1.0, 0.2, 0.2, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    s.add_box("b", 1.0, 0.2, 0.2, Vec3::new(0.0, 1.0, 0.0))
+        .unwrap();
     let mut mesh = (**s.get_part("a").unwrap()).clone();
     mesh.append_mesh(s.get_part("b").unwrap());
     let mut st = StaticStudy::new(steel(), Unit::Meter);
     st.resolution = 30;
     st.fixtures.push(Fixture::fixed("x<0.01"));
     // Fix only the left end faces of both bodies: fine.
-    st.loads.push(Load::Force { selector: "right".into(), force_n: Vec3::new(0.0, 0.0, -10.0) });
+    st.loads.push(Load::Force {
+        selector: "right".into(),
+        force_n: Vec3::new(0.0, 0.0, -10.0),
+    });
     assert!(st.run(&mesh).is_ok());
     // A z-only roller leaves x/y rigid-body motion.
-    st.fixtures = vec![Fixture { selector: "left".into(), axes: [false, false, true] }];
+    st.fixtures = vec![Fixture {
+        selector: "left".into(),
+        axes: [false, false, true],
+    }];
     match st.run(&mesh) {
         Err(FemError::Unstable(msg)) => assert!(msg.contains("xy"), "{msg}"),
-        other => panic!("expected unstable, got {:?}", other.map(|r| r.summary.max_displacement_mm)),
+        other => panic!(
+            "expected unstable, got {:?}",
+            other.map(|r| r.summary.max_displacement_mm)
+        ),
     }
 }
 
@@ -148,13 +172,20 @@ bracket = box(120, 20, 10)
     let mut st = StaticStudy::new(get_material("pla").unwrap(), input.unit);
     st.resolution = 36;
     st.fixtures.push(parse_fixture("min_x").unwrap());
-    st.loads.push(Load::Force { selector: "max_x".into(), force_n: Vec3::new(0.0, 0.0, -20.0) });
+    st.loads.push(Load::Force {
+        selector: "max_x".into(),
+        force_n: Vec3::new(0.0, 0.0, -20.0),
+    });
     let r = st.run(&input.mesh).unwrap();
     assert!(r.summary.converged);
     // PLA, I = 20*10^3/12 mm^4, F=20 N, L=120 mm -> ~6.6 mm bending.
     let i = 20.0 * 1000.0 / 12.0 * 1e-12;
     let exact_mm = 20.0 * 0.12f64.powi(3) / (3.0 * 3.5e9 * i) * 1e3;
-    assert!(rel(r.summary.max_displacement_mm, exact_mm) < 0.05, "{} vs {exact_mm}", r.summary.max_displacement_mm);
+    assert!(
+        rel(r.summary.max_displacement_mm, exact_mm) < 0.05,
+        "{} vs {exact_mm}",
+        r.summary.max_displacement_mm
+    );
     let (plot, info) = plot_mesh(&r, &input.mesh, PlotField::VonMises, None);
     assert!(info.deformation_scale > 0.0 && plot.faces.len() > 100);
     assert!(vtk_string(&r).contains("CELL_TYPES"));
@@ -169,17 +200,31 @@ fn bending_is_stable_when_thickness_is_not_grid_aligned() {
     let m = steel();
     let i = 0.1f64.powi(4) / 12.0;
     let g = m.youngs_modulus_pa / (2.0 * (1.0 + m.poisson_ratio));
-    let exact_mm = (1000.0 / (3.0 * m.youngs_modulus_pa * i) + 1000.0 / ((5.0 / 6.0) * g * 0.01)) * 1e3;
+    let exact_mm =
+        (1000.0 / (3.0 * m.youngs_modulus_pa * i) + 1000.0 / ((5.0 / 6.0) * g * 0.01)) * 1e3;
     for res in [33, 37, 45, 52] {
         let mut st = StaticStudy::new(m.clone(), Unit::Meter);
         st.resolution = res;
         st.fixtures.push(Fixture::fixed("left"));
-        st.loads.push(Load::Force { selector: "right".into(), force_n: Vec3::new(0.0, 0.0, -1000.0) });
+        st.loads.push(Load::Force {
+            selector: "right".into(),
+            force_n: Vec3::new(0.0, 0.0, -1000.0),
+        });
         let r = st.run(&mesh).unwrap();
         let tip = r.summary.max_displacement_mm;
-        assert!(rel(tip, exact_mm) < 0.08, "res={res}: tip={tip} exact={exact_mm}");
-        assert!((r.summary.volume_ratio - 1.0).abs() < 0.02, "res={res}: vol_ratio={}", r.summary.volume_ratio);
-        eprintln!("res={res} tip={tip:.5} exact={exact_mm:.5} err={:.2}%", 100.0 * rel(tip, exact_mm));
+        assert!(
+            rel(tip, exact_mm) < 0.08,
+            "res={res}: tip={tip} exact={exact_mm}"
+        );
+        assert!(
+            (r.summary.volume_ratio - 1.0).abs() < 0.02,
+            "res={res}: vol_ratio={}",
+            r.summary.volume_ratio
+        );
+        eprintln!(
+            "res={res} tip={tip:.5} exact={exact_mm:.5} err={:.2}%",
+            100.0 * rel(tip, exact_mm)
+        );
     }
 }
 
@@ -189,27 +234,41 @@ fn interior_feature_off_grid_converges() {
     // top/bottom faces are not multiples of the cell size: the mesher must still
     // put grid planes on them for the result to converge smoothly.
     let mut s = Scene::new();
-    s.add_box("block", 0.1, 0.4, 0.4, Vec3::new(0.05, 0.0, 0.0)).unwrap();
-    s.add_box("arm", 1.0, 0.1, 0.1, Vec3::new(0.6, 0.0, 0.0137)).unwrap();
+    s.add_box("block", 0.1, 0.4, 0.4, Vec3::new(0.05, 0.0, 0.0))
+        .unwrap();
+    s.add_box("arm", 1.0, 0.1, 0.1, Vec3::new(0.6, 0.0, 0.0137))
+        .unwrap();
     let mut mesh = (**s.get_part("block").unwrap()).clone();
     mesh.append_mesh(s.get_part("arm").unwrap());
     let m = steel();
     let i = 0.1f64.powi(4) / 12.0;
     let g = m.youngs_modulus_pa / (2.0 * (1.0 + m.poisson_ratio));
-    let beam_mm = (1000.0 / (3.0 * m.youngs_modulus_pa * i) + 1000.0 / ((5.0 / 6.0) * g * 0.01)) * 1e3;
+    let beam_mm =
+        (1000.0 / (3.0 * m.youngs_modulus_pa * i) + 1000.0 / ((5.0 / 6.0) * g * 0.01)) * 1e3;
     let mut tips = Vec::new();
     for res in [40, 55, 70] {
         let mut st = StaticStudy::new(m.clone(), Unit::Meter);
         st.resolution = res;
         st.fixtures.push(Fixture::fixed("min_x"));
-        st.loads.push(Load::Force { selector: "max_x".into(), force_n: Vec3::new(0.0, 0.0, -1000.0) });
+        st.loads.push(Load::Force {
+            selector: "max_x".into(),
+            force_n: Vec3::new(0.0, 0.0, -1000.0),
+        });
         let tip = st.run(&mesh).unwrap().summary.max_displacement_mm;
-        eprintln!("res={res} tip={tip:.5} beam={beam_mm:.5} ratio={:.3}", tip / beam_mm);
+        eprintln!(
+            "res={res} tip={tip:.5} beam={beam_mm:.5} ratio={:.3}",
+            tip / beam_mm
+        );
         // The block/joint adds ~7 % root compliance on top of beam theory.
-        assert!(tip / beam_mm > 1.0 && tip / beam_mm < 1.12, "res={res}: tip={tip} beam={beam_mm}");
+        assert!(
+            tip / beam_mm > 1.0 && tip / beam_mm < 1.12,
+            "res={res}: tip={tip} beam={beam_mm}"
+        );
         tips.push(tip);
     }
-    let spread = tips.iter().cloned().fold(f64::MIN, f64::max) / tips.iter().cloned().fold(f64::MAX, f64::min) - 1.0;
+    let spread = tips.iter().cloned().fold(f64::MIN, f64::max)
+        / tips.iter().cloned().fold(f64::MAX, f64::min)
+        - 1.0;
     // Feature planes are grid planes, so refinement converges smoothly.
     assert!(spread < 0.02, "tips {tips:?}");
 }
