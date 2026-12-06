@@ -2250,18 +2250,18 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> P
         }
         let run = j - i;
         let mid = (mesh.verts[u] + mesh.verts[v]) * 0.5;
-        let is_sharp_crease = if run == 2 {
+        let (is_sharp_crease, is_coplanar) = if run == 2 {
             if let Some(ct) = crease_cos {
-                let f0 = half_edges[i].1 as usize;
-                let f1 = half_edges[i + 1].1 as usize;
-                face_normals[f0].dot(face_normals[f1]) < ct
+                let d = face_normals[half_edges[i].1 as usize]
+                    .dot(face_normals[half_edges[i + 1].1 as usize]);
+                (d < ct, d > 1.0 - 1e-6)
             } else {
-                false
+                (false, false)
             }
         } else {
-            true
+            (true, false)
         };
-        let ep = if run == 2 && !is_sharp_crease {
+        let ep = if run == 2 && !is_sharp_crease && !is_coplanar {
             (mesh.verts[u] + mesh.verts[v] + face_pts[half_edges[i].1 as usize] + face_pts[half_edges[i + 1].1 as usize]) * 0.25
         } else {
             mid
@@ -2350,6 +2350,55 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> P
             nf.tags = f.tags.clone();
             nf.mat_id = f.mat_id;
             out.faces.push(nf);
+        }
+    }
+
+    // 7. When crease preservation is active, clamp original-vertex displacements so no
+    // incident subdivided quad folds across skinny coplanar cap triangles near curved creases.
+    if crease_cos.is_some() {
+        let mut v_tmax = vec![1.0_f64; n_verts];
+        let mut any_clamped = false;
+        for q in &out.faces {
+            if q.verts.len() != 4 || q.verts[0] >= n_verts || q.verts[2] < face_pt_base {
+                continue;
+            }
+            let vc = q.verts[0];
+            let p0 = mesh.verts[vc];
+            let p1 = out.verts[vc];
+            if (p1 - p0).len_sq() == 0.0 {
+                continue;
+            }
+            let Some(&nrm) = face_normals.get(q.verts[2] - face_pt_base) else {
+                continue;
+            };
+            if nrm.len_sq() < 0.5 {
+                continue;
+            }
+            let ep_n = out.verts[q.verts[1]];
+            let fp = out.verts[q.verts[2]];
+            let ep_p = out.verts[q.verts[3]];
+            let ref_sq = (ep_n - p0).len_sq().max((ep_p - p0).len_sq()).max((fp - p0).len_sq());
+            let min_a = 1e-12 * ref_sq;
+            for (b, c) in [(ep_n, ep_p), (ep_n, fp), (fp, ep_p)] {
+                let a0 = (b - p0).cross(c - p0).dot(nrm);
+                if a0 > min_a {
+                    let a1 = (b - p1).cross(c - p1).dot(nrm);
+                    if a1 < 0.2 * a0 {
+                        let t = (0.8 * a0 / (a0 - a1)).clamp(0.0, 1.0);
+                        if t < v_tmax[vc] {
+                            v_tmax[vc] = t;
+                            any_clamped = true;
+                        }
+                    }
+                }
+            }
+        }
+        if any_clamped {
+            for (vi, &t) in v_tmax.iter().enumerate() {
+                if t < 1.0 {
+                    out.verts[vi] = mesh.verts[vi] + (out.verts[vi] - mesh.verts[vi]) * t;
+                }
+            }
         }
     }
     out
