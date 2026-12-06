@@ -93,13 +93,27 @@ Query via `forma spec --topic <name>`, `npx forma-3d spec --topic <name>`, `GET 
 
 ## Export and import formats
 
-| Format | Extension | Direction | Unit handling | Axis / notes |
-| --- | --- | --- | --- | --- |
-| Binary glTF 2.0 | `.glb` | Import + Export | Scaled to meters (`meters_per_unit()`) | Y-up conversion, sRGB→linear PBR materials (`alphaMode: "BLEND"`, `doubleSided`, `emissiveFactor`, `KHR_materials_transmission`, `KHR_materials_ior`, `KHR_materials_emissive_strength`), optional `TEXCOORD_0` UVs (via `unwrap()`); supports multi-node `--scene` / `scene: true`. |
-| STEP AP214 | `.step`, `.stp` | Export | Declares model unit in header | Faceted B-Rep solid for CAD interoperability; supports multi-solid `--scene` / `scene: true`. |
-| 3D Manufacturing Format | `.3mf` | Export | Declares `model/@unit` | Ready for modern 3D-printing slicers; supports multi-object `--scene` / `scene: true`. |
-| Binary STL | `.stl` | Import + Export | Raw model units (format has no unit field) | Triangulated mesh; supports combined `--scene` / `scene: true`. |
-| Wavefront OBJ | `.obj` | Import + Export | Raw model units (format has no unit field) | Polygons/triangles; supports multi-object `o <name>` `--scene` / `scene: true`. |
-| PNG preview | `.png` | Export | Scale-invariant framed view | Pure-Rust software rasterizer (4-view `quad` default; single views on native CLI); supports `--scene` / `scene: true` to render all named parts together with materials. |
-| SVG blueprint | `.svg` | Export | Dimensioned in model units | 3-view orthographic engineering drawing; supports `--scene` / `scene: true` for multi-part scenes. |
-| Blender file | `.blend` | Export (CLI & MCP) | Scaled to meters via glTF bridge | Invokes local Blender (`BLENDER_BIN` or `blender` on `PATH`); supports `--scene` / `scene: true`. |
+Directions below match the live I/O surface: `import_mesh_bytes_with_opts` in `crates/forma-core/src/import.rs` accepts `.glb`, `.obj`, and `.stl` only; `crates/forma-core/src/export.rs` writes `.glb`, `.obj`, `.stl`, `.3mf`, faceted `.step`/`.stp`, `.png`, `.svg`, and optional `.blend` through a local Blender CLI bridge. Forma does not open existing `.blend` scenes, does not import or export FBX, and STEP output is a faceted planar-face solid (no analytic cylinders or NURBS).
+
+| Format | Extension | Import | Export | Unit handling | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Binary glTF 2.0 | `.glb` | Yes (`load`) | Yes | Scaled to meters (`meters_per_unit()`) | Y-up conversion, sRGB→linear PBR materials (`alphaMode: "BLEND"`, `doubleSided`, `emissiveFactor`, `KHR_materials_transmission`, `KHR_materials_ior`, `KHR_materials_emissive_strength`), optional `TEXCOORD_0` UVs (via `unwrap()`); supports multi-node `--scene` / `scene: true`. |
+| STEP AP214 | `.step`, `.stp` | No | Yes | Declares model unit in header | Faceted B-Rep solid of planar faces; no analytic cylinders or NURBS. Supports multi-solid `--scene` / `scene: true`. |
+| 3D Manufacturing Format | `.3mf` | No | Yes | Declares `model/@unit` | Ready for modern 3D-printing slicers; supports multi-object `--scene` / `scene: true`. |
+| Binary STL | `.stl` | Yes (`load`) | Yes | Raw model units (format has no unit field) | Triangulated mesh; supports combined `--scene` / `scene: true`. |
+| Wavefront OBJ | `.obj` | Yes (`load`) | Yes | Raw model units (format has no unit field) | Polygons/triangles; supports multi-object `o <name>` `--scene` / `scene: true`. |
+| PNG preview | `.png` | No | Yes | Scale-invariant framed view | Pure-Rust software rasterizer (4-view `quad` default; single views on native CLI); supports `--scene` / `scene: true` to render all named parts together with materials. |
+| SVG blueprint | `.svg` | No | Yes | Dimensioned in model units | 3-view orthographic engineering drawing; supports `--scene` / `scene: true` for multi-part scenes. |
+| Blender file | `.blend` | No | Yes (CLI & MCP, local Blender) | Scaled to meters via glTF bridge | Writes a new `.blend` by importing Forma's `.glb` into a factory-empty Blender (`BLENDER_BIN` or `blender` on `PATH`). Does not open, edit, or round-trip an existing `.blend` scene. Supports `--scene` / `scene: true`. |
+| Autodesk FBX | `.fbx` | No | No | — | Not in the importer or exporter. Game pipelines that need FBX should export `.glb` and convert downstream. |
+
+### Procedural mesh modeling vs Blender workflows
+
+Forma is a headless polyhedral modeling kernel (Forma-Pipe booleans, watertight solids, studio PNG/SVG). It is not a substitute for Blender's animation, skinning, sculpting, texture baking, or final EEVEE/Cycles rendering:
+
+- **Animation, skinning, shape keys, retargeting, and map baking:** out of core; planned as companion apps that consume Forma's `.glb` ([`ROADMAP.md`](../../ROADMAP.md)). [BoneDry](https://github.com/wrong-nebula/bonedry) covers rigging and animation.
+- **Lighting and final rendering:** [Jolteon](https://github.com/wrong-nebula/jolteon). The roadmap also lists a dedicated headless PBR / EEVEE-style renderer as a separate app.
+- **Sculpting and texture baking:** not part of core Forma; export `.glb` (or `.blend` via the bridge) and continue in Blender or a companion tool.
+- **Exact CAD (analytic surfaces):** shipped `.step` is faceted planar faces, not NURBS or analytic cylinders.
+
+The [goal planner](https://github.com/wrong-nebula/forma/blob/main/examples/goal-planner/README.md) is the documented way to chain Forma geometry into those downstream engines.
