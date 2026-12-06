@@ -103,3 +103,20 @@ Query via `forma spec --topic <name>`, `npx forma-3d spec --topic <name>`, `GET 
 | PNG preview | `.png` | Export | Scale-invariant framed view | Pure-Rust software rasterizer (4-view `quad` default; single views on native CLI); supports `--scene` / `scene: true` to render all named parts together with materials. |
 | SVG blueprint | `.svg` | Export | Dimensioned in model units | 3-view orthographic engineering drawing; supports `--scene` / `scene: true` for multi-part scenes. |
 | Blender file | `.blend` | Export (CLI & MCP) | Scaled to meters via glTF bridge | Invokes local Blender (`BLENDER_BIN` or `blender` on `PATH`); supports `--scene` / `scene: true`. |
+
+### GLB round trips
+
+`load("asset.glb")` combines imported triangles into one static mesh. `load_scene("asset.glb")` creates separate named static parts and skips helper nodes named with a `UCX_` prefix or a lower-detail suffix such as `_LOD1`. Use CLI `--scene`, MCP `scene: true`, or JavaScript `exportSceneBytes("glb")` to export the parts together. In JavaScript/WASM, register the input bytes with `session.insertAsset("asset.glb", bytes)` before evaluating either call.
+
+The table covers direct GLB export of the imported meshes. `load_solid("asset.glb")` uses the same static importer and performs a boolean union of the closed solids.
+
+| Source data | Import | Re-export |
+| --- | --- | --- |
+| Positions and triangle indices | Reads triangle geometry, applies node transforms to the positions, and welds vertices. | Writes Y-up geometry in metres with newly packed vertices and indices. |
+| Normals (`NORMAL`) | Ignores source normals. | Computes normals from the mesh using Forma's shading settings. |
+| UVs (`TEXCOORD_*`) | Ignores source UVs. | An unmodified import has no UVs. `unwrap()` generates new UVs that export as `TEXCOORD_0`. |
+| Texture maps | Ignores texture references and image data, including base color, metallic-roughness, normal, occlusion, and emissive maps. | Omits the source maps, even after `unwrap()`. |
+| Vertex colors (`COLOR_0`) | Ignores vertex colors. | Omits vertex colors. |
+| Materials | Reads names, base color and alpha, metallic and roughness factors, emissive factor and strength, transmission, IOR, and double-sided flags. Missing PBR factors use Forma defaults. | Writes PBR values from Forma's materials. Source alpha modes and cutoffs are lost. A translucent base color can export as `BLEND`. Use `mat(...)` to assign a new Forma material. |
+| Skinning | Ignores skins, joint indices, and weights. | Writes static geometry without skinning. |
+| Animation | Ignores animation channels and keyframes. | Omits animation clips. |
