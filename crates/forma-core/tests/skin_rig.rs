@@ -308,3 +308,46 @@ fn reweight_binds_a_region_to_one_joint() {
     let mut plain = forma_core::primitives::make_box(1.0, 1.0, 1.0, 1);
     assert!(reweight(&mut plain, lo, hi, "Hips", 1.0).unwrap_err().contains("no skin"));
 }
+
+/// An animated file with a GPU-instanced, unskinned mesh: each instance follows its node and
+/// keeps its own instance offset.
+#[test]
+fn gpu_instances_in_an_animated_file_follow_their_node() {
+    let f = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let pos = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let inst = [0.0f32, 0.0, 0.0, 10.0, 0.0, 0.0];
+    let times = [0.0f32, 1.0];
+    let tr = [0.0f32, 1.0, 0.0, 2.0, 1.0, 0.0];
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    for bytes in [f(&pos), f(&inst), f(&times), f(&tr)] {
+        views.push(format!(r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#, bin.len(), bytes.len()));
+        bin.extend_from_slice(&bytes);
+    }
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+        "nodes":[{{"name":"Mover","translation":[0,1,0],"mesh":0,
+          "extensions":{{"EXT_mesh_gpu_instancing":{{"attributes":{{"TRANSLATION":1}}}}}}}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+        "animations":[{{"name":"Slide","samplers":[{{"input":2,"output":3}}],
+          "channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}}]}}],
+        "accessors":[
+          {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+          {{"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}},
+          {{"bufferView":2,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}},
+          {{"bufferView":3,"componentType":5126,"count":2,"type":"VEC3"}}],
+        "bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        views.join(","),
+        bin.len()
+    );
+    let m = read_glb_bytes(&glb(&json, &bin)).unwrap();
+    assert_eq!(m.verts.len(), 6, "two instances of one triangle");
+    assert!(m.skin.is_some(), "animated import keeps its rig");
+    assert!(max_dist(&posed(&m, None, 0.0, false).unwrap(), &m) < 1e-9, "bind pose == stored mesh");
+    // The node slides +2 along X; glTF X is forma X, so every vertex, in both instances, moves +2 X.
+    let p = posed(&m, Some(0), 1.0, false).unwrap();
+    for (a, b) in m.verts.iter().zip(&p.verts) {
+        assert!((*b - (*a + Vec3::new(2.0, 0.0, 0.0))).len() < 1e-6, "{a:?} -> {b:?}");
+    }
+    assert!(m.verts.iter().any(|v| v.x > 9.0), "the second instance keeps its +10 X offset");
+}
