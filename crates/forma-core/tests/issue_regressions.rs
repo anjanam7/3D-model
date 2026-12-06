@@ -722,3 +722,20 @@ fn issue_187_glb_primitive_without_material_keeps_the_default() {
     assert_eq!(p.materials[0], forma_core::Material::default());
     assert_eq!(p.faces.iter().filter(|f| f.mat_id == 0).count(), 12);
 }
+
+#[test]
+fn issue_282_shell_open_top_on_cone_is_byte_deterministic() {
+    use forma_core::export::export_mesh_bytes;
+    use forma_core::ops::shell_solid;
+    use forma_core::primitives::make_cone;
+
+    let cone = make_cone(0.6, 1.6, 2.4, 32, 1);
+    let baseline = export_mesh_bytes(&shell_solid(&cone, 0.08, true, 2).unwrap(), "glb").unwrap();
+    for _ in 0..8 {
+        let shelled = shell_solid(&cone, 0.08, true, 2).unwrap();
+        let inv = MeshInvariants::compute(&shelled);
+        assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0, "{inv:?}");
+        let glb = export_mesh_bytes(&shelled, "glb").unwrap();
+        assert_eq!(glb, baseline, "shell(open_top=true) on cone must produce byte-identical GLBs");
+    }
+}
