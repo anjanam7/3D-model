@@ -420,3 +420,20 @@ fn cli_measures_writes_a_hull_and_gates_on_min_iou() {
         assert!(err.starts_with("ERR: "), "{args:?}: {err}");
     }
 }
+
+/// `inst(...)` copies are part of the model: `compare` used to leave them out and score the rest.
+#[test]
+fn cli_compare_includes_instances() {
+    let dir = Tmp::new("inst");
+    write_refs(&dir.0, &subject(1.4, true));
+    let script = dir.0.join("inst.forma");
+    let pod = "_pod = box(0.8, 2, 0.6, z0=0.1) | mat(\"d\", color=(0.5, 0.08, 0.08))
+inst(_pod, at=[(1.4, 1, 0)], name=\"pod\")
+";
+    std::fs::write(&script, format!("{}{pod}", subject(1.4, false))).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_forma-ref"))
+        .args(["compare", dir.0.to_str().unwrap(), script.to_str().unwrap(), "--longest", "7.5", "--min-iou", "0.95"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+}

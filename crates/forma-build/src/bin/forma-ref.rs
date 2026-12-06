@@ -214,7 +214,10 @@ fn main() {
                 fail(1, &e);
             }
             let names = scene.part_names();
-            let meshes: Vec<&PolyMesh> = names.iter().map(|n| scene.get_part(n).expect("named part").as_ref()).collect();
+            // `inst(...)` copies are part of the model: each is compared where it stands.
+            let placed: Vec<PolyMesh> = scene.placed_nodes().skip(names.len()).map(|n| n.trs.transform_mesh(n.mesh)).collect();
+            let mut meshes: Vec<&PolyMesh> = names.iter().map(|n| scene.get_part(n).expect("named part").as_ref()).collect();
+            meshes.extend(placed.iter());
             if meshes.is_empty() {
                 fail(1, "the script produced no named parts");
             }
