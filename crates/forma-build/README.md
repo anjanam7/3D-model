@@ -1,0 +1,156 @@
+# forma-build
+
+Opt-in production build + QA gate for Forma assets. It is a separate workspace crate
+(excluded from `default-members`), so it adds 0 bytes to core `forma` / `forma.wasm` and
+0 tokens to `forma-mcp`.
+
+```bash
+cargo build --release -p forma-build
+forma-build forma-build.json            # build every asset, exit 1 if any fails QA
+forma-build --only crate --force        # rebuild one asset
+forma-build --deny-warnings --json      # CI: warnings fail too, machine-readable output
+```
+
+For each asset it writes, into `out_dir`:
+
+| File | Contents |
+| --- | --- |
+| `<name>.glb` (or `.blend`) | Multi-node scene export with the asset's pivot/smoothing defaults and `extras.forma` QA metadata per node |
+| `<name>.png` | Software preview (`quad` view by default) |
+| `<name>.qa.json` | Report (`forma-build/qa@1`): verdict, stats, and every check |
+| `build-report.json` | Summary of the whole run |
+
+Assets whose script, settings and Forma version are unchanged are reused from the previous
+report (`--force` rebuilds). Outputs are written even when QA fails, so failures can be inspected.
+
+## Manifest
+
+```json
+{
+  "out_dir": "build",
+  "defaults": { "unit": "m", "pivot": "base", "smooth": 35, "max_tris": 20000 },
+  "assets": [
+    { "src": "props/crate.forma", "max_materials": 2, "grounded": true },
+    { "src": "props/lamp_*.forma", "name": "SM_", "allow_floating": ["bulb"] }
+  ]
+}
+```
+
+Paths are relative to the manifest. A `*` in the file name expands to one asset per match
+(`name` then acts as a prefix). Unknown keys are rejected, so typos fail loudly.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `src` | required | Forma script (a UTF-8 BOM is ignored) |
+| `name` | file stem | Asset name (letters, digits, `_ - .`) |
+| `dialect` | `pipe` | `pipe` or `compact` |
+| `unit` | `m` | Initial model unit (`units(...)` in the script still wins) |
+| `strict` | `true` | Reject non-manifold results during evaluation |
+| `pivot` | `origin` | Export pivot default: `origin`, `center`, `base` |
+| `smooth` | off | Export auto-smooth angle for parts without `smooth()` / `flat()` |
+| `format` | `glb` | `glb` or `blend` (needs Blender) |
+| `preview`, `preview_size`, `preview_view` | `true`, `768`, `quad` | Preview PNG |
+| `max_tris`, `max_materials` | none | Budgets (fail when exceeded) |
+| `max_size` | none | `[x, y, z]` bounding-box limit in model units |
+| `grounded` | `false` | Require the lowest point at Z = 0 |
+| `allow_floating` | `[]` | Parts allowed to float (lamps, hanging signs) |
+| `contact_tol` | `1e-4 * diagonal` | Gap below which pieces count as touching |
+
+## Checks
+
+| Check | Status on failure | What it catches |
+| --- | --- | --- |
+| `eval` | fail | Script errors and `--strict` invariant violations |
+| `manifold` (per part) | fail | Open boundaries, non-manifold edges, non-finite vertices |
+| `degenerate` (per part) | warn | Zero-area faces |
+| `floating` | warn | Shells not connected through contacts to anything on the ground plane. Works per shell, so one loose rivet inside a `rivets` part is caught |
+| `coincident` | fail | Same-facing coplanar faces shared by two parts (z-fighting). Downward faces on the ground plane are ignored |
+| `tris`, `materials`, `size`, `grounded` | fail | Manifest budgets |
+
+## Exit codes
+
+`0` every asset passed (warnings allowed unless `--deny-warnings`) · `1` an asset failed QA or
+errored · `2` usage or manifest error.
+
+# forma-ref
+
+`forma-ref` (a second binary in this crate) maps reference images to camera views, so a model is
+built and checked against measurements instead of estimates made by eye.
+
+```bash
+cargo build --release -p forma-build          # builds forma-build and forma-ref
+forma-ref measure refs/ --longest 10          # proportions, and whether the views agree
+forma-ref outline refs/ --view top --longest 10
+forma-ref hull    refs/ --longest 10 --out hull.forma
+forma-ref compare refs/ ship.forma --longest 10 --out review/ --min-iou 0.9
+```
+
+## Reference set
+
+A folder of orthographic pictures of one subject on a plain or transparent background, named
+after the view: `front.png`, `back.png`, `left.png`, `right.png`, `top.png`, `bottom.png` (any
+subset; other PNG files are ignored and listed). Each name is a fixed orthographic camera (yaw
+turns it around Z, 0 looks along +Y; pitch is its elevation, 90 looks straight down):
+
+| View | yaw, pitch | Image right | Image up |
+| --- | --- | --- | --- |
+| `front` | 0, 0 | +X | +Z |
+| `back` | 180, 0 | -X | +Z |
+| `left` | 270, 0 | +Y | +Z |
+| `right` | 90, 0 | -Y | +Z |
+| `top` | 180, 90 | -X | -Y |
+| `bottom` | 0, -90 | +X | -Y |
+
+Convention: the model's **front faces -Y**, Z is up; `left` shows the model's own left side
+(+X); in `top` and `bottom` the front of the model points to the top of the picture. If your
+pictures follow another convention, map them yourself with `--map NAME=FILE@YAW,PITCH` or a
+`refs.json` next to the images:
+
+```json
+{ "longest": 10, "threshold": 18,
+  "views": { "front": "front.png", "top": { "image": "plan.png", "yaw": 0, "pitch": 90 },
+             "hero": { "image": "concept.png", "yaw": 35, "pitch": 25 } } }
+```
+
+A view at any other angle (like `hero`) is scored by `compare`; it has no model coordinates, so
+`measure`, `outline` and `hull` skip it. PNG only (8/16-bit gray, RGB, palette, alpha; not
+interlaced).
+
+## Commands
+
+- **`measure`** solves the subject's size along x, y and z from every view at once (each view
+  shows two axes at its own scale) and scales it so the longest side is `--longest`. It reports
+  how far each view's silhouette is from that consensus (`stretch`), the left-right symmetry of
+  the front, back, top and bottom silhouettes, and the overlap of opposite views after
+  mirroring. It warns when a view disagrees with the others, looks turned a quarter turn, or is
+  an unmirrored copy of its opposite. Generated multi-view images are often inconsistent; this
+  is where you find out, before modelling.
+- **`outline`** traces each silhouette into a polygon in model coordinates (x and y centred on
+  the origin, z from 0), simplified to `--tol` (share of the silhouette's longer side, default
+  0.004), printed as a Forma list to paste into `extrude2d`.
+- **`hull`** writes a Forma-Pipe script whose part `hull` is the intersection of the extruded
+  top, side and front outlines. It is the largest solid that fits those three silhouettes: the
+  outlines are exact, the inside is not (a fin seen from the front runs the length of the body).
+  Use it as the block to cut parts from, or as the coordinate source for parts you model.
+- **`compare`** evaluates a script and scores every view: silhouette overlap (IoU, 1 = identical)
+  after fitting both silhouettes to their bounding boxes, the width/height ratio of each, and
+  the model's overall proportions next to the references'. Where the outlines differ it prints
+  the largest regions as boxes in model coordinates:
+
+  ```text
+  left      0.935    3.707      3.717     5.6%    0.9%
+      missing 3.1% at y[1.2598, 3.3887] z[1.6764, 1.9103]
+  ```
+
+  `--out DIR` writes `sheet.png`, one row per view: the reference, the model (flat-shaded in its
+  material colours), and the difference
+  (grey = both, red = the model is missing material, blue = the model has extra). `--min-iou F`
+  makes any view below `F` exit 1. A `HINT` line appears when the reference would match much
+  better mirrored or turned, which means an image, its camera, or the model is the wrong way
+  round. `--json` prints the full report.
+
+Exit codes: `0` done · `1` the script failed or a view scored below `--min-iou` · `2` usage or
+file error.
+
+`compare` scores outlines only. Surface detail, colour and anything hidden inside the silhouette
+of every view are not measured.
