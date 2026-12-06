@@ -838,10 +838,11 @@ fn read_glb_geometry(
             } else {
                 out = PolyMesh::new();
             }
-            weld.clear();
-            weld_quant = None;
             mat_map.clear();
         }
+        // Keep vertex welding scoped to each glTF node instance so touching parts stay separate shells.
+        weld.clear();
+        weld_quant = None;
     }
     if !separate_parts && !out.faces.is_empty() {
         drop_unused_default_slot(&mut out);
