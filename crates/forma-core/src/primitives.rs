@@ -4,7 +4,7 @@
 use crate::analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
-use smallvec::smallvec;
+use smallvec::{smallvec, SmallVec};
 use std::f64::consts::PI;
 
 /// Axis-aligned box centered at the origin with dimensions (sx, sy, sz).
@@ -849,6 +849,224 @@ fn align_ring_to_prev(prev: &[(f64, f64)], curr: &mut [(f64, f64)]) {
     curr.rotate_left(best_shift);
 }
 
+/// Compute a non-self-intersecting 3D inner offset ring for a hollow loft section while
+/// preserving 1-to-1 cyclic correspondence (`0..outer_2d.len()`) across resampled sharp corners.
+/// Returns `None` if `thickness` collapses or self-intersects the offset polygon.
+fn offset_loft_ring(
+    outer_2d: &[(f64, f64)],
+    edge_d: &[f64],
+    edge_dz: &[f64],
+    z_s: f64,
+) -> Option<Vec<Vec3>> {
+    let n = outer_2d.len();
+    if n < 3 || edge_d.len() != n || edge_dz.len() != n {
+        return None;
+    }
+
+    struct OffsetLine {
+        origin: (f64, f64),
+        dir: (f64, f64),
+        dz: f64,
+        edges: SmallVec<[usize; 4]>,
+    }
+
+    let mut lines: Vec<OffsetLine> = Vec::with_capacity(n);
+    let mut scale = 0.0f64;
+    for i in 0..n {
+        let a = outer_2d[i];
+        let b = outer_2d[(i + 1) % n];
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let len = dx.hypot(dy);
+        scale = scale.max(a.0.abs()).max(a.1.abs()).max(len);
+        if len < 1e-12 {
+            continue;
+        }
+        let dir = (dx / len, dy / len);
+        let in_n = (-dir.1, dir.0);
+        let d = edge_d[i];
+        lines.push(OffsetLine {
+            origin: (a.0 + in_n.0 * d, a.1 + in_n.1 * d),
+            dir,
+            dz: edge_dz[i],
+            edges: smallvec![i],
+        });
+    }
+    let scale = scale.max(1e-12);
+    let len_eps = 1e-9 * scale;
+    let orig_area = crate::curves::poly_area_2d(outer_2d);
+    if orig_area.abs() <= 1e-12 * scale * scale {
+        return None;
+    }
+
+    let mut q: Vec<(f64, f64)> = Vec::with_capacity(n);
+    for _ in 0..=(n + 1) {
+        let m = lines.len();
+        if m < 3 {
+            return None;
+        }
+        let mut merged = false;
+        q.clear();
+        for i in 0..m {
+            let j = (i + 1) % m;
+            let (o1, d1) = (lines[i].origin, lines[i].dir);
+            let (o2, d2) = (lines[j].origin, lines[j].dir);
+            let det = d1.0 * d2.1 - d1.1 * d2.0;
+            if det.abs() < 1e-6 {
+                if d1.0 * d2.0 + d1.1 * d2.1 > 0.0 {
+                    let dz_avg = 0.5 * (lines[i].dz + lines[j].dz);
+                    let moved_edges = std::mem::take(&mut lines[j].edges);
+                    lines[i].edges.extend(moved_edges);
+                    lines[i].dz = dz_avg;
+                    lines.remove(j);
+                    merged = true;
+                    break;
+                } else {
+                    return None;
+                }
+            }
+            let diff = (o2.0 - o1.0, o2.1 - o1.1);
+            let t = (diff.0 * d2.1 - diff.1 * d2.0) / det;
+            q.push((o1.0 + t * d1.0, o1.1 + t * d1.1));
+        }
+        if merged {
+            continue;
+        }
+
+        let mut drop_idx = None;
+        for i in 0..m {
+            let p_start = q[(i + m - 1) % m];
+            let p_end = q[i];
+            let dir = lines[i].dir;
+            let proj = (p_end.0 - p_start.0) * dir.0 + (p_end.1 - p_start.1) * dir.1;
+            if proj <= len_eps {
+                drop_idx = Some(i);
+                break;
+            }
+        }
+        if let Some(idx) = drop_idx {
+            lines.remove(idx);
+            continue;
+        }
+
+        let new_area = crate::curves::poly_area_2d(&q);
+        if (orig_area > 0.0 && new_area <= 1e-12 * scale * scale)
+            || (orig_area < 0.0 && new_area >= -1e-12 * scale * scale)
+        {
+            return None;
+        }
+        for i in 0..m {
+            let a = q[i];
+            let b = q[(i + 1) % m];
+            for j in (i + 2)..m {
+                if i == 0 && j == m - 1 {
+                    continue;
+                }
+                if crate::curves::segs_properly_intersect(a, b, q[j], q[(j + 1) % m]) {
+                    return None;
+                }
+            }
+        }
+
+        // Distribute the original `n` vertices monotonically onto surviving ring edges while
+        // keeping edge ownership aligned (no corner-twist on non-square aspect ratios).
+        let mut q_cum = Vec::with_capacity(m + 1);
+        let mut q_lens = Vec::with_capacity(m);
+        let mut total_q = 0.0f64;
+        q_cum.push(0.0);
+        for k in 0..m {
+            let a = q[(k + m - 1) % m];
+            let b = q[k];
+            let l = (b.0 - a.0).hypot(b.1 - a.1);
+            q_lens.push(l);
+            total_q += l;
+            q_cum.push(total_q);
+        }
+        if total_q <= len_eps {
+            return None;
+        }
+
+        let o_lens: Vec<f64> = (0..n)
+            .map(|i| {
+                let a = outer_2d[i];
+                let b = outer_2d[(i + 1) % n];
+                (b.0 - a.0).hypot(b.1 - a.1)
+            })
+            .collect();
+
+        let mut u_vert: Vec<Option<f64>> = vec![None; n];
+        for (k, line) in lines.iter().enumerate() {
+            let s_q0 = q_cum[k];
+            let len_q = q_lens[k];
+            let sub_tot: f64 = line.edges.iter().map(|&ei| o_lens[ei]).sum();
+            let mut acc = 0.0;
+            for &ei in &line.edges {
+                let frac = if sub_tot > len_eps { acc / sub_tot } else { 0.0 };
+                u_vert[ei] = Some(s_q0 + frac * len_q);
+                acc += o_lens[ei];
+            }
+        }
+
+        let (v0, mut last_u) = u_vert
+            .iter()
+            .enumerate()
+            .find_map(|(i, &u)| u.map(|v| (i, v)))?;
+        let mut unwrapped = vec![0.0f64; n];
+        let mut valid_steps: Vec<usize> = Vec::with_capacity(n);
+        for step in 0..n {
+            let idx = (v0 + step) % n;
+            if let Some(mut val) = u_vert[idx] {
+                while val < last_u - 1e-9 * total_q {
+                    val += total_q;
+                }
+                if val < last_u {
+                    val = last_u;
+                }
+                unwrapped[idx] = val;
+                last_u = val;
+                valid_steps.push(step);
+            }
+        }
+        if valid_steps.len() < 3 {
+            return None;
+        }
+
+        for p_idx in 0..valid_steps.len() {
+            let s_a = valid_steps[p_idx];
+            let s_b = valid_steps[(p_idx + 1) % valid_steps.len()];
+            let ua = unwrapped[(v0 + s_a) % n];
+            let mut ub = unwrapped[(v0 + s_b) % n];
+            if p_idx + 1 == valid_steps.len() {
+                ub += total_q;
+            }
+            let gap = (s_b + n - s_a) % n;
+            if gap > 1 {
+                for g in 1..gap {
+                    let idx = (v0 + s_a + g) % n;
+                    unwrapped[idx] = ua + (ub - ua) * ((g as f64) / (gap as f64));
+                }
+            }
+        }
+
+        let corner_dz: Vec<f64> = (0..m)
+            .map(|k| 0.5 * (lines[(k + m - 1) % m].dz + lines[k].dz))
+            .collect();
+        let mut out_pts = Vec::with_capacity(n);
+        for &u_raw in &unwrapped {
+            let s = u_raw.rem_euclid(total_q);
+            let k = q_cum[1..m].partition_point(|&c| c < s);
+            let denom = q_lens[k];
+            let t = if denom > len_eps { ((s - q_cum[k]) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            let a = q[(k + m - 1) % m];
+            let b = q[k];
+            let dz = corner_dz[k] + (corner_dz[(k + 1) % m] - corner_dz[k]) * t;
+            out_pts.push(Vec3::new(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, z_s + dz));
+        }
+        return Some(out_pts);
+    }
+    None
+}
+
 /// Watertight loft interpolating arbitrary 2D cross-section polygons across elevations `(z, poly_2d)`.
 pub fn make_loft(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, op_id: u32) -> Result<PolyMesh, String> {
     make_loft_ext(sections, segs, 0.0, true, op_id)
@@ -897,8 +1115,8 @@ pub fn make_loft_ext(
             .map(|(z, ring)| ring.iter().map(|&(x, y)| Vec3::new(x, y, *z)).collect())
             .collect();
 
-        // Accumulate smooth outward vertex normals from all incident outer quads
-        let mut normals = vec![vec![Vec3::ZERO; segs]; n_rings];
+        // Compute outward unit normal for every quad `(s, i)` between rings `s` and `s + 1`.
+        let mut quad_normals = vec![vec![Vec3::ZERO; segs]; n_rings - 1];
         for s in 0..(n_rings - 1) {
             for i in 0..segs {
                 let j = (i + 1) % segs;
@@ -906,40 +1124,52 @@ pub fn make_loft_ext(
                 let p01 = outer_pts[s][j];
                 let p11 = outer_pts[s + 1][j];
                 let p10 = outer_pts[s + 1][i];
-                let n_tri1 = (p01 - p00).cross(p11 - p00);
-                let n_tri2 = (p11 - p00).cross(p10 - p00);
-                let qn = n_tri1 + n_tri2;
+                let qn = (p01 - p00).cross(p11 - p00) + (p11 - p00).cross(p10 - p00);
                 if qn.len_sq() > 1e-24 {
-                    normals[s][i] += qn;
-                    normals[s][j] += qn;
-                    normals[s + 1][j] += qn;
-                    normals[s + 1][i] += qn;
+                    quad_normals[s][i] = qn.normalized();
                 }
             }
+        }
+
+        let mut inner_pts: Vec<Vec<Vec3>> = Vec::with_capacity(n_rings);
+        for (s, (z_s, ring_2d)) in rings_2d.iter().enumerate() {
+            let mut edge_d = Vec::with_capacity(segs);
+            let mut edge_dz = Vec::with_capacity(segs);
+            for i in 0..segs {
+                let mut n = Vec3::ZERO;
+                if s > 0 {
+                    n += quad_normals[s - 1][i];
+                }
+                if s + 1 < n_rings {
+                    n += quad_normals[s][i];
+                }
+                let unit_n = if n.len_sq() > 1e-24 {
+                    n.normalized()
+                } else {
+                    let a = ring_2d[i];
+                    let b = ring_2d[(i + 1) % segs];
+                    Vec3::new(b.1 - a.1, a.0 - b.0, 0.0).normalized()
+                };
+                edge_d.push(thickness * unit_n.x.hypot(unit_n.y));
+                edge_dz.push(-thickness * unit_n.z);
+            }
+            let ring_in = offset_loft_ring(ring_2d, &edge_d, &edge_dz, *z_s).ok_or_else(|| {
+                format!(
+                    "loft thickness ({thickness}) exceeds profile width or self-intersects at section z={z_s}; reduce thickness"
+                )
+            })?;
+            inner_pts.push(ring_in);
         }
 
         let mut m = PolyMesh::new();
         let mut outer_idx = Vec::with_capacity(n_rings);
         let mut inner_idx = Vec::with_capacity(n_rings);
         for s in 0..n_rings {
-            let (mut cx, mut cy) = (0.0, 0.0);
-            for p in &outer_pts[s] {
-                cx += p.x;
-                cy += p.y;
-            }
-            cx /= segs as f64;
-            cy /= segs as f64;
             let mut o_ring = Vec::with_capacity(segs);
             let mut i_ring = Vec::with_capacity(segs);
             for i in 0..segs {
-                let p = outer_pts[s][i];
-                let mut n = normals[s][i];
-                if n.len_sq() <= 1e-24 {
-                    n = Vec3::new(p.x - cx, p.y - cy, 0.0);
-                }
-                let unit_n = if n.len_sq() > 1e-24 { n.normalized() } else { Vec3::X };
-                o_ring.push(m.add_vert(p));
-                i_ring.push(m.add_vert(p - unit_n * thickness));
+                o_ring.push(m.add_vert(outer_pts[s][i]));
+                i_ring.push(m.add_vert(inner_pts[s][i]));
             }
             outer_idx.push(o_ring);
             inner_idx.push(i_ring);
