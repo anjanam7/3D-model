@@ -671,9 +671,9 @@ fn render_views_to_png(
             let (u_min, u_max, v_min, v_max, d_min, d_max) = project_view_bounds(&mesh.verts, cam);
             let u_mid = 0.5 * (u_min + u_max);
             let v_mid = 0.5 * (v_min + v_max);
-            let u_span = (u_max - u_min).max(1e-4);
-            let v_span = (v_max - v_min).max(1e-4);
-            let d_span = (d_max - d_min).max(1e-4);
+            let u_span = (u_max - u_min).max(1e-12);
+            let v_span = (v_max - v_min).max(1e-12);
+            let d_span = (d_max - d_min).max(1e-12);
             let inv_d_span = 1.0 / d_span;
             let label_pad = 22.0f64.min(vph * 0.12);
             let scale = (0.86 * vpw / u_span).min(0.86 * (vph - label_pad) / v_span);
@@ -1393,8 +1393,8 @@ pub fn render_blueprint_svg_string_with_unit(
         let (u_min, u_max, v_min, v_max, _, _) = project_view_bounds(&mesh.verts, cam);
         let u_mid = 0.5 * (u_min + u_max);
         let v_mid = 0.5 * (v_min + v_max);
-        let u_span = (u_max - u_min).max(1e-4);
-        let v_span = (v_max - v_min).max(1e-4);
+        let u_span = (u_max - u_min).max(1e-12);
+        let v_span = (v_max - v_min).max(1e-12);
         let avail_w = if dims.is_some() { vw - 120.0 } else { vw - 50.0 };
         let avail_h = if dims.is_some() { vh - 105.0 } else { vh - 60.0 };
         let scale = (avail_w.max(40.0) / u_span).min(avail_h.max(40.0) / v_span);
