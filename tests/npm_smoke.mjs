@@ -56,7 +56,41 @@ section(flange, 0.0)
   assert.ok(s.tx("checkpoint", "v1").includes("OK checkpoint"));
   s.eval("b = cyl(0.5, 4)", { strict: true });
   assert.ok(s.inspect().text.includes("parts=2"));
+  for (const [options, name] of [[{}, "b"], [{ part: "a" }, "a"]]) {
+    const bytes = Buffer.from(s.exportBytes("glb", options));
+    const gltf = JSON.parse(bytes.toString("utf8", 20, 20 + bytes.readUInt32LE(12)));
+    assert.equal(gltf.nodes[0].name, name, "GLB node uses the exported part name");
+    assert.equal(gltf.meshes[0].name, name, "GLB mesh uses the exported part name");
+  }
+  assert.throws(() => s.exportSceneBytes("blend"), (error) => {
+    const [message, supported] = error.message.split("(supported: ");
+    assert.match(message, /unsupported scene export extension '\.blend'/);
+    assert.equal(supported, ".glb, .obj, .stl, .3mf, .step, .stp, .png, .svg)");
+    return true;
+  });
   assert.ok(s.tx("rollback", "v1").includes("parts=1"));
+  const glbMaxX = () => {
+    const glb = Buffer.from(s.exportBytes("glb"));
+    const doc = JSON.parse(glb.toString("utf8", 20, 20 + glb.readUInt32LE(12)));
+    return doc.accessors[doc.meshes[0].primitives[0].attributes.POSITION].max[0];
+  };
+  const beforeSize = glbMaxX();
+  const beforeUnitChange = s.syncStatus();
+  assert.throws(() => s.eval("invalid(", { unit: "mm" }));
+  assert.deepEqual(s.syncStatus(), beforeUnitChange);
+  s.setUnit("mm");
+  assert.equal(s.syncStatus().stale_export, true);
+  const unitRevision = s.syncStatus().rev;
+  s.setUnit("millimeters");
+  assert.equal(s.syncStatus().rev, unitRevision);
+  assert.ok(Math.abs(glbMaxX() / beforeSize - 0.001) < 1e-9);
+  s.tx("undo");
+  assert.equal(glbMaxX(), beforeSize);
+  assert.doesNotMatch(s.inspect().text, /unit=mm/);
+  s.eval("section(a,0)", { unit: "mm" });
+  assert.match(s.inspect().text, /unit=mm/);
+  s.tx("undo");
+  assert.doesNotMatch(s.inspect().text, /unit=mm/);
   s.free();
   console.log("PASS 1/5: JS/WASM ESM API (GLB/STEP/3MF/STL/OBJ/PNG/SVG + stateful tx)");
 
@@ -143,6 +177,12 @@ section(flange, 0.0)
   const cli = join(ROOT, "bin", "forma.mjs");
   const ver = execFileSync(process.execPath, [cli, "--version"], { encoding: "utf-8" }).trim();
   assert.equal(ver, `forma ${pkgVersion}`, ver);
+
+  const boxInput = { input: "p = box(1,1,1)\n", encoding: "utf-8" };
+  const critique = execFileSync(process.execPath, [cli, "eval", "--critique", "--raw-box"], boxInput);
+  assert.match(critique, /^lint\[INFO\|RAW_BOX\]: p: .+/m);
+  const cleanCritique = execFileSync(process.execPath, [cli, "eval", "--critique"], boxInput);
+  assert.doesNotMatch(cleanCritique, /lint/i);
 
   const cliGlb = join(tmp, "cli.glb");
   const cliPng = join(tmp, "cli.png");
@@ -301,7 +341,7 @@ section(flange, 0.0)
   // 4. MCP stdio server bin/forma-mcp.mjs (full native parity: fused eval+out, batch paths[], view, inspect(part), delta-first, staleness, --log)
   const mcpGlb = join(tmp, "mcp.glb");
   const mcpSceneGlb = join(tmp, "mcp-scene.glb");
-  const mcpPng = join(tmp, "mcp.png");
+  const mcpPng = join(tmp, "nested", "mcp.png");
   const mcpIsoPng = join(tmp, "mcp-iso.png");
   const mcpSvg = join(tmp, "mcp-scene.svg");
   const mcpLog = join(tmp, "mcp-session.jsonl");
@@ -330,6 +370,9 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "eval", arguments: { code: "p1 = p1 | bevel(vertical, 0.1)", strict: true } } },
     { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "export", arguments: { paths: [mcpGlb, mcpPng], size: 256, view: "front" } } },
     { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "inspect", arguments: { lint: true } } },
+    { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "eval", arguments: { code: "clash = box(2,2,2, at=(0.5,0,0))" } } },
+    { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "eval", arguments: { code: "bad = box(1,1,1) | solidify()" } } },
+    { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "eval", arguments: { code: "extra = box(1,1,1, at=(12,0,0))", out: [join(tmp, "bad.xyz")], scene: true } } },
   ];
   const mcpResponses = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(ROOT, "bin", "forma-mcp.mjs"), "--log", mcpLog], {
@@ -348,17 +391,19 @@ section(flange, 0.0)
     child.stdin.end();
   });
 
-  assert.equal(mcpResponses.length, 9);
+  assert.equal(mcpResponses.length, 12);
   assert.equal(mcpResponses[1].result.tools.length, 4);
-  for (let i = 2; i < mcpResponses.length; i++) {
+  assert.equal(mcpResponses[1].result.tools[0].inputSchema.properties.part.type, "string");
+  for (let i = 2; i <= 9; i++) {
     assert.equal(
       mcpResponses[i].result.isError,
       false,
       `MCP tool call ${i} unexpectedly errored: ${JSON.stringify(mcpResponses[i])}`
     );
   }
-  // Fused eval + out[] returned text + inline iso PNG
+  // Fused eval + out[] returned text + inline iso PNG (and 0 lint tokens on clean scene)
   assert.ok(mcpResponses[2].result.content[0].text.includes("WT=ok"));
+  assert.ok(!mcpResponses[2].result.content[0].text.includes("lint["));
   assert.ok(mcpResponses[2].result.content[0].text.includes("scene iso preview"));
   assert.equal(mcpResponses[2].result.content.length, 2);
   assert.equal(mcpResponses[2].result.content[1].type, "image");
@@ -371,9 +416,10 @@ section(flange, 0.0)
   const incText = mcpResponses[6].result.content[0].text;
   assert.ok(incText.includes("unchanged(2): p0, p2 (all WT=ok)"), incText);
   assert.ok(incText.includes("sync: rev=r2 render=r1(stale) export=r1(stale)"), incText);
-  // Batched export(paths[]) returns inline front PNG and writes GLB
+  // Batched export(paths[]) auto-creates nested dirs, returns inline front PNG, and warns about single-part multi-part export
   const pngContent = mcpResponses[7].result.content;
   assert.equal(pngContent.length, 2, "PNG export must return text + inline MCP image block");
+  assert.ok(pngContent[0].text.includes("NOTE: exported last part 'p1' only (parts=3); pass scene=true for all parts"), pngContent[0].text);
   assert.equal(pngContent[1].type, "image");
   assert.equal(pngContent[1].mimeType, "image/png");
   assert.ok(Buffer.from(pngContent[1].data, "base64").subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])));
@@ -381,13 +427,23 @@ section(flange, 0.0)
   // Verify MCP inspect({ lint: true }) reports clean lint
   const lintText = mcpResponses[8].result.content[0].text;
   assert.ok(lintText.includes("OK lint: 0 findings"), lintText);
+  // Verify auto-critique piggybacks onto MCP eval when an intersection is introduced
+  const clashText = mcpResponses[9].result.content[0].text;
+  assert.ok(clashText.includes("lint[WARN|PART_INTERSECTION]"), clashText);
+  // Verify progressive-topic op error includes inline usage hint
+  assert.equal(mcpResponses[10].result.isError, true);
+  assert.ok(mcpResponses[10].result.content[0].text.includes("(usage: solidify(t, offset=-1.0, open_top=false))"), mcpResponses[10].result.content[0].text);
+  // Verify partial eval(out=[...]) export failure preserves obs.text and reports committed revision
+  assert.equal(mcpResponses[11].result.isError, true);
+  const partialText = mcpResponses[11].result.content[0].text;
+  assert.ok(partialText.includes("- extra:") && partialText.includes("failed after eval succeeded (scene at r"), partialText);
   // Verify JSONL session journal
   const journal = readFileSync(mcpLog, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.equal(journal.length, 7);
+  assert.equal(journal.length, 10);
   assert.equal(journal[0].rec, "r1");
   assert.equal(journal[4].stale_render, true);
   assert.equal(journal[5].stale_render, false);
-  console.log("PASS 5/5: MCP stdio server bin/forma-mcp.mjs (fused eval+out, batch paths[], view, inspect(part+features), delta-first, staleness, --log)");
+  console.log("PASS 5/5: MCP stdio server bin/forma-mcp.mjs (fused eval+out, auto-lint, inline hints, batch paths[], view, inspect(part+features), delta-first, staleness, --log)");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

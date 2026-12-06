@@ -20,6 +20,8 @@ struct ArgNames {
     kw: HashMap<String, String>,
 }
 
+type ParsedCallArgs = (Vec<Val>, HashMap<String, Val>, ArgNames);
+
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Ident(String),
@@ -385,6 +387,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "sweep" => 2,
         "text3d" | "text" => 3,
         "gear" => 5,
+        "load_scene" | "load_solid" => 2,
         "load" | "import" => 2,
         _ => return None,
     })
@@ -427,7 +430,7 @@ fn check_positional_count(n: usize, max: Option<usize>, allowed_kw: Option<&[&st
 
 const CALL_NAMES: &[&str] = &[
     "box", "cyl", "cylinder", "prism", "cone", "frustum", "sphere", "torus", "revolve", "arc_tube", "tube", "extrude2d",
-    "pipe", "hollow_cyl", "loft", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "bezier", "nurbs",
+    "pipe", "hollow_cyl", "loft", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "load_scene", "load_solid", "bezier", "nurbs",
     "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
     "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad",
 ];
@@ -448,6 +451,16 @@ fn unknown_name_hint(name: &str, known: &[&str]) -> String {
         _ => String::new(),
     };
     format!("{suggestion}; accepted: {}", known.join(", "))
+}
+
+/// Append a compact 1-line usage signature when a progressive-topic op fails so agents can self-correct without an extra `inspect(topic=...)` turn.
+fn attach_topic_usage_hint(name: &str, err: String) -> String {
+    if let Some(usage) = crate::op_usage_hint(name) {
+        if !err.contains("usage:") {
+            return format!("{err} (usage: {usage})");
+        }
+    }
+    err
 }
 
 fn is_reserved_constant(name: &str) -> bool {
@@ -521,6 +534,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
         "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
+        "load_scene" | "load_solid" => &["path", "yup"],
         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
         _ => return None,
     })
@@ -1241,7 +1255,7 @@ impl<'a> Parser<'a> {
         Ok((pos, kw))
     }
 
-    fn parse_call_args_named(&mut self) -> Result<(Vec<Val>, HashMap<String, Val>, ArgNames), String> {
+    fn parse_call_args_named(&mut self) -> Result<ParsedCallArgs, String> {
         self.expect(&Tok::LParen)?;
         let mut pos_args = Vec::new();
         let mut kw_args = HashMap::new();
@@ -1300,6 +1314,18 @@ impl<'a> Parser<'a> {
     }
 
     fn eval_call(
+        &mut self,
+        name: &str,
+        pos: Vec<Val>,
+        kw: HashMap<String, Val>,
+        arg_names: &ArgNames,
+        line: usize,
+    ) -> Result<Val, String> {
+        self.eval_call_inner(name, pos, kw, arg_names, line)
+            .map_err(|err| attach_topic_usage_hint(name, err))
+    }
+
+    fn eval_call_inner(
         &mut self,
         name: &str,
         pos: Vec<Val>,
@@ -1893,6 +1919,27 @@ impl<'a> Parser<'a> {
                 forma_core::primitives::make_gear(teeth, module, h, pa, bore, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
+            "load_scene" | "load_solid" => {
+                let path = kw.get("path").or_else(|| pos.first())
+                    .ok_or_else(|| format!("{ctx}: missing GLB path or asset"))?.as_str(&ctx)?;
+                let yup = kw.get("yup").or_else(|| pos.get(1))
+                    .map(|value| value.as_bool(&ctx)).transpose()?;
+                let parts = self.scene.load_glb_parts(path, yup)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                if name == "load_solid" {
+                    forma_core::import::union_glb_parts(parts).map_err(|e| format!("{ctx}: {e}"))?
+                } else {
+                    let tx = self.scene.begin_transaction();
+                    for (part, mesh) in parts {
+                        if let Err(err) = self.scene.set_part(part.clone(), mesh) {
+                            self.scene.abort_transaction(tx);
+                            return Err(format!("{ctx}: {err}"));
+                        }
+                        self.vars.remove(&part);
+                    }
+                    return Ok(Val::Bool(true));
+                }
+            }
             "load" | "import" => {
                 let path_or_key = kw
                     .get("path")
@@ -1979,6 +2026,18 @@ impl<'a> Parser<'a> {
     }
 
     fn apply_pipe_op(
+        &mut self,
+        mesh: PolyMesh,
+        op_name: &str,
+        pos: Vec<Val>,
+        kw: HashMap<String, Val>,
+        line: usize,
+    ) -> Result<PolyMesh, String> {
+        self.apply_pipe_op_inner(mesh, op_name, pos, kw, line)
+            .map_err(|err| attach_topic_usage_hint(op_name, err))
+    }
+
+    fn apply_pipe_op_inner(
         &mut self,
         mut mesh: PolyMesh,
         op_name: &str,
@@ -2337,10 +2396,9 @@ impl<'a> Parser<'a> {
                     "lattice" => {
                         let pts = kw.get("corners").or_else(|| pos.get(1))
                             .ok_or(format!("{ctx}: deform('lattice') missing 8 corner points"))?.as_vec3_list(&ctx)?;
-                        if pts.len() != 8 {
-                            return Err(format!("{ctx}: deform('lattice') requires exactly 8 corner points, got {}", pts.len()));
-                        }
-                        let corners: [Vec3; 8] = pts.try_into().unwrap();
+                        let corners: [Vec3; 8] = pts.try_into().map_err(|pts: Vec<Vec3>| {
+                            format!("{ctx}: deform('lattice') requires exactly 8 corner points, got {}", pts.len())
+                        })?;
                         forma_core::deform::deform_lattice(&mesh, &corners, op_id).map_err(|e| format!("{ctx}: {e}"))
                     }
                     _ => {
