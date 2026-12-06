@@ -101,3 +101,28 @@ Pass `forma_pipe.gbnf` to your local sampler (for example `--grammar-file forma_
 
 - [Reference: MCP, JS/TS, and HTTP APIs](../reference/apis.md)
 - [Reference: Language, units, and formats](../reference/language-and-formats.md)
+
+## 7. Connect to ChatGPT
+
+**Compatibility note:** Forma's current MCP executable uses STDIO. ChatGPT Web does not connect directly to a local STDIO process. Use one of these approaches:
+
+1. **Secure MCP Tunnel:** Bridge the local `forma-mcp` process through OpenAI's Secure MCP Tunnel. This avoids exposing the local server directly to the public internet, but requires tunnel setup, a `tunnel_id`, and the appropriate permissions.
+2. **Remote MCP server:** Host a Streamable HTTP or SSE MCP endpoint behind HTTPS. Running `forma-server` alone is not sufficient: it is Forma's HTTP API service, not an MCP endpoint. A separate remote-MCP bridge or implementation is required.
+
+### ChatGPT Web setup
+
+1. Open **Plugins** in ChatGPT.
+2. Select the add option and choose **Add custom MCP server**.
+3. Give the connection a name, such as `Forma MES`.
+4. Under Connection, provide the remote HTTPS MCP URL or select Tunnel and provide its tunnel ID.
+5. Configure authentication to match the server.
+6. Review the security warning and create the connection.
+7. Install the resulting plugin/app. In a new conversation, type `@`, select it, and test the discovered tools.
+
+Availability and tool permissions depend on the ChatGPT plan and workspace policy. Current OpenAI documentation describes full custom MCP support for Business and Enterprise/Edu; Pro access to custom MCP servers is limited to read/fetch permissions. Verify account and workspace access before designing write workflows such as exports.
+
+Official references:
+- [Connect custom MCP servers in ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+- [Add a custom MCP server](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+- [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+

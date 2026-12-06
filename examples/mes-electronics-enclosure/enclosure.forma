@@ -1,0 +1,10 @@
+units("mm")
+
+// MES starter enclosure — verify all dimensions and clearances before manufacture.
+enclosure = box(80, 50, 25, z0=0)
+  | bevel(vertical, 2, segs=3)
+  | shell(2, open_top=true)
+
+// Illustrative mounting-hole tool. Review axis, depth and wall clearance in the preview.
+enclosure = enclosure
+  | cut(cyl(1.6, 30), at=[(-34, -19, 0), (34, -19, 0), (-34, 19, 0), (34, 19, 0)])

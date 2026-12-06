@@ -75,3 +75,14 @@ Historical phase reports and verification records remain at their original paths
 - [Phase 2.4: Command Language Ablation](PHASE2_LANGUAGE_ABLATION.md)
 - [Autoresearch Hill-Climb Log](AUTORESEARCH_HILLCLIMB.md)
 - [Interactive HTML Showcase (`docs/showcase.html`)](showcase.html)
+
+
+## Persian documentation | مستندات فارسی
+
+A Persian-language documentation set is maintained under [docs/fa/](fa/README.md), including MCP setup, API reference, a first-part tutorial, and MES AI design workflow examples.
+
+<div dir="rtl" align="right">
+
+مجموعه مستندات فارسی در [docs/fa/](fa/README.md) قرار دارد و شامل راهنمای اتصال MCP، مرجع API، آموزش ساخت نخستین قطعه و گردش‌کار طراحی با کمک عامل هوش مصنوعی است.
+
+</div>
