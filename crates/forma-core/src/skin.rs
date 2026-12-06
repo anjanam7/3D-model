@@ -697,7 +697,8 @@ fn fmt_f(x: f64) -> String {
 /// Append the skin and animation data for exported primitives (`srcs[p][i]` = mesh vertex of
 /// vertex `i` of primitive `p`) to `bin`, numbering new bufferViews from `bv0` and accessors from
 /// `acc0`. `yup` and `scale` (metres per model unit) match the vertex conversion the writer applied.
-pub(crate) fn write_gltf_rig(skin: &Skin, srcs: &[&[usize]], bin: &mut Vec<u8>, bv0: usize, acc0: usize, yup: bool, scale: f64) -> GltfRig {
+#[expect(clippy::too_many_arguments, reason = "buffer offsets, axis, scale and mesh name all come from the GLB writer")]
+pub(crate) fn write_gltf_rig(skin: &Skin, srcs: &[&[usize]], bin: &mut Vec<u8>, bv0: usize, acc0: usize, yup: bool, scale: f64, name: &str) -> GltfRig {
     let rig = &skin.rig;
     let n = rig.nodes.len();
     let (exp, exp_inv) = if yup { (ZUP_TO_YUP, YUP_TO_ZUP) } else { (IDENTITY, IDENTITY) };
@@ -798,7 +799,7 @@ pub(crate) fn write_gltf_rig(skin: &Skin, srcs: &[&[usize]], bin: &mut Vec<u8>, 
     }
     w.push('}');
     nodes.push(w);
-    nodes.push(r#"{"name":"forma_mesh","mesh":0,"skin":0}"#.to_string());
+    nodes.push(format!(r#"{{"name":{},"mesh":0,"skin":0}}"#, serde_json::json!(name)));
     let skins = format!(r#","skins":[{{"inverseBindMatrices":{a_ibm},"skeleton":{wrapper},"joints":[{}]}}]"#, list(&table.iter().map(|e| e.0).collect::<Vec<_>>()));
 
     // Animations: one sampler per channel.
