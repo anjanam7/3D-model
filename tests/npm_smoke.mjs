@@ -57,6 +57,19 @@ section(flange, 0.0)
 
   // Stateful session + tx checkpoint/rollback
   const engine = await loadForma();
+  const trig = engine.createSession();
+  try {
+    trig.eval(`
+a = box(0.01,0.01,0.01,at=(sin(-5.16188464127481),0,0))
+b = box(0.01,0.01,0.01,at=(cos(-5.290914550423622),0,0))
+c = box(0.01,0.01,0.01,at=(atan2(-3.115714667364955,-0.23533619474619627),0,0))
+`);
+    assert.equal(trig.invariants("a").bbox_min[0], 0.8956663579557477);
+    assert.equal(trig.invariants("b").bbox_min[0], 0.5417900359598934);
+    assert.equal(trig.invariants("c").bbox_min[0], -1.6511851887129565);
+  } finally {
+    trig.free();
+  }
   const s = engine.createSession();
   s.eval("a = box(2, 2, 2)", { strict: true });
   assert.ok(s.tx("checkpoint", "v1").includes("OK checkpoint"));

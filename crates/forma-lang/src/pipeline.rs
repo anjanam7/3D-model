@@ -1420,8 +1420,8 @@ impl<'a> Parser<'a> {
         // Math helpers & spatial inspection queries
         match name {
             "sqrt" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.sqrt(), "sqrt")?)),
-            "sin" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.sin(), "sin")?)),
-            "cos" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.cos(), "cos")?)),
+            "sin" => return Ok(Val::Num(check_finite(libm::sin(get_num(0, "x", None)?), "sin")?)),
+            "cos" => return Ok(Val::Num(check_finite(libm::cos(get_num(0, "x", None)?), "cos")?)),
             "tan" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.tan(), "tan")?)),
             "asin" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.asin(), "asin")?)),
             "acos" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.acos(), "acos")?)),
@@ -1429,7 +1429,7 @@ impl<'a> Parser<'a> {
             "atan2" => {
                 let y = get_num(0, "y", None)?;
                 let x = get_num(1, "x", None)?;
-                return Ok(Val::Num(check_finite(y.atan2(x), "atan2")?));
+                return Ok(Val::Num(check_finite(libm::atan2(y, x), "atan2")?));
             }
             "abs" => return Ok(Val::Num(get_num(0, "x", None)?.abs())),
             "deg" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.to_degrees(), "deg")?)),

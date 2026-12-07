@@ -503,3 +503,17 @@ fn finite_numbers_still_parse_in_every_notation() {
     let inv = forma_core::MeshInvariants::compute(s.get_part("a").unwrap());
     assert!((inv.volume - 0.75).abs() < 1e-9, "1 x 0.5 x 1.5 box, got vol={}", inv.volume);
 }
+
+#[test]
+fn trigonometry_uses_the_same_results_as_the_wasm_smoke_fixture() {
+    let mut scene = forma_core::Scene::new();
+    let script = "
+a = box(0.01,0.01,0.01,at=(sin(-5.16188464127481),0,0))
+b = box(0.01,0.01,0.01,at=(cos(-5.290914550423622),0,0))
+c = box(0.01,0.01,0.01,at=(atan2(-3.115714667364955,-0.23533619474619627),0,0))
+";
+    let result = forma_lang::eval_script(&mut scene, forma_lang::Dialect::Pipe, script).unwrap();
+    assert_eq!(result.parts["a"].bbox_min[0], 0.8956663579557477);
+    assert_eq!(result.parts["b"].bbox_min[0], 0.5417900359598934);
+    assert_eq!(result.parts["c"].bbox_min[0], -1.6511851887129565);
+}
