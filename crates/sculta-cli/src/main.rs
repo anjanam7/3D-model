@@ -1,7 +1,7 @@
 //! sculta: Unix-composable headless 3D modeling CLI for AI agents.
 //!
 //! Usage:
-//!   sculta eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--out FILE] [--render PNG] [--draw SVG] [file|-]
+//!   sculta eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--out FILE] [--exact] [--render PNG] [--draw SVG] [file|-]
 //!   sculta render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]
 //!   sculta draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]
 //!   sculta inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>
@@ -23,7 +23,7 @@ fn print_help() {
         "sculta {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\
          \n\
          USAGE:\n\
-           sculta eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--profile general|mechanical|print] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
+           sculta eval [--scene] [--out FILE] [--exact] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--profile general|mechanical|print] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
            sculta lint [--unit UNIT] [--profile general|mechanical|print] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--json] [--dialect pipe|compact] [file|-]\n\
            sculta render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
            sculta draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
@@ -36,6 +36,10 @@ fn print_help() {
            --scene               Export/render/draw ALL named parts together\n\
                                  (default without --scene exports ONLY the last-modified part)\n\
            --out, -o FILE        Export mesh (.glb, .obj, .stl, .3mf, .step, .blend)\n\
+                                 or rebuild in FreeCAD's CAD kernel (Sculta-Pipe only):\n\
+                                 .FCMacro/.py writes the macro, .FCStd runs it in freecadcmd\n\
+           --exact               Write .step/.brep/.iges through freecadcmd (true fillets, threads,\n\
+                                 offset shells); set FREECAD_BIN if freecadcmd is not on PATH\n\
            --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n\
            --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n\
            --size PX             Preview PNG size in pixels (default: 512)\n\
@@ -57,6 +61,82 @@ fn print_help() {
            2  Invalid CLI usage or flag\n\
            3  Strict manifold/invariant check failed"
     );
+}
+
+/// Exact-geometry export through FreeCAD. Returns report lines for the caller to print.
+/// `.fcmacro`/`.py` only write the macro; other formats run it in headless FreeCAD.
+fn export_freecad(scene: &mut Scene, src: &str, dialect: Dialect, out: &PathBuf, ext: &str) -> Result<Vec<String>, String> {
+    if dialect != Dialect::Pipe {
+        return Err("exact FreeCAD export supports the pipe dialect only".into());
+    }
+    let script = sculta_lang::freecad::pipe_to_freecad(scene, src)?;
+    let mut report = Vec::new();
+    let fallbacks = sculta_lang::freecad::mesh_fallback_count(&script);
+    if fallbacks > 0 {
+        report.push(format!("freecad: {fallbacks} step(s) have no exact CAD equivalent and stay tessellated"));
+    }
+    if ext == "fcmacro" || ext == "py" {
+        std::fs::write(out, script).map_err(|e| e.to_string())?;
+        return Ok(report);
+    }
+
+    let tmp = out.with_extension("tmp_sculta.py");
+    std::fs::write(&tmp, script).map_err(|e| e.to_string())?;
+    let abs_out = std::env::current_dir().map(|d| d.join(out)).unwrap_or_else(|_| out.clone());
+    let _ = std::fs::remove_file(&abs_out);
+    let bins: Vec<String> = match std::env::var("FREECAD_BIN") {
+        Ok(b) => vec![b],
+        Err(_) => vec!["freecadcmd".into(), "FreeCADCmd".into()],
+    };
+    let mut run = None;
+    for bin in &bins {
+        match process::Command::new(bin)
+            .arg(&tmp)
+            .env("SCULTA_FREECAD_OUT", &abs_out)
+            .stdin(process::Stdio::null())
+            .output()
+        {
+            Ok(o) => {
+                run = Some(o);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("failed to run {bin}: {e}"));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let run = run.ok_or_else(|| {
+        format!(
+            "FreeCAD not found (tried {}); set FREECAD_BIN, or write --out part.FCMacro and run it in FreeCAD",
+            bins.join(", ")
+        )
+    })?;
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let mut done = false;
+    for l in stdout.lines() {
+        if let Some(rest) = l.strip_prefix("SCULTA part=") {
+            report.push(format!("freecad: {rest}"));
+        } else if l.trim() == "SCULTA done" {
+            done = true;
+        }
+    }
+    if !done || !abs_out.exists() {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        let detail: Vec<&str> = stdout
+            .lines()
+            .chain(stderr.lines())
+            .filter(|l| !l.starts_with("SCULTA ") && !l.trim().is_empty())
+            .collect();
+        // FreeCAD reports a failed macro on one "Exception while processing file" line
+        let errors: Vec<&str> = detail.iter().copied().filter(|l| l.contains("Exception") || l.contains("Error")).collect();
+        let detail = if errors.is_empty() { detail } else { errors };
+        let tail = detail[detail.len().saturating_sub(4)..].join(" | ");
+        return Err(format!("FreeCAD could not rebuild the model exactly: {tail}"));
+    }
+    Ok(report)
 }
 
 fn main() {
@@ -253,6 +333,7 @@ fn main() {
     let mut report_disjoint = false;
     let mut as_json = false;
     let mut export_scene = false;
+    let mut exact = false;
     let mut out_path: Option<PathBuf> = None;
     let mut render_path: Option<PathBuf> = None;
     let mut draw_path: Option<PathBuf> = None;
@@ -407,6 +488,10 @@ fn main() {
                 export_scene = true;
                 i += 1;
             }
+            "--exact" => {
+                exact = true;
+                i += 1;
+            }
             arg if arg.starts_with('-') && arg != "-" => {
                 eprintln!("ERR: unknown flag '{arg}'. Run `sculta --help`.");
                 process::exit(2);
@@ -485,8 +570,33 @@ fn main() {
                 }
                 process::exit(1);
             };
+            let mut cad_report: Vec<String> = Vec::new();
             if let Some(ref out) = out_path {
-                if export_scene {
+                let ext = out
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_lowercase())
+                    .unwrap_or_default();
+                let via_freecad = matches!(ext.as_str(), "fcmacro" | "py" | "fcstd")
+                    || (exact && matches!(ext.as_str(), "step" | "stp" | "brep" | "brp" | "iges" | "igs"));
+                if exact && !via_freecad {
+                    eprintln!("ERR: --exact applies to .step, .brep and .iges output");
+                    process::exit(2);
+                }
+                if via_freecad {
+                    // Replay the script in a fresh scene with the same settings to record its steps.
+                    let mut replay = Scene::new();
+                    replay.strict_manifold = strict;
+                    replay.allow_fs_import = scene.allow_fs_import;
+                    replay.fs_import_root = scene.fs_import_root.clone();
+                    if let Some(u) = unit {
+                        replay.unit = u;
+                    }
+                    match export_freecad(&mut replay, &src, dialect, out, &ext) {
+                        Ok(lines) => cad_report = lines,
+                        Err(e) => fail_output(format!("export failed: {e}")),
+                    }
+                } else if export_scene {
                     if let Err(e) = scene.export_scene_path(out) {
                         fail_output(format!("scene export failed: {e}"));
                     }
@@ -546,6 +656,13 @@ fn main() {
                         );
                     }
                     println!("{}", val);
+                } else if !cad_report.is_empty() {
+                    let mut val = serde_json::to_value(&obs)
+                        .expect("Observation serialization is infallible");
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("freecad".into(), serde_json::json!(cad_report));
+                    }
+                    println!("{}", val);
                 } else {
                     println!(
                         "{}",
@@ -555,6 +672,9 @@ fn main() {
                 }
             } else {
                 println!("{}", obs.text);
+                for l in &cad_report {
+                    println!("{l}");
+                }
                 if let Some(rep) = lint_report {
                     if let Some(crit) = rep.critique_text() {
                         println!("{crit}");

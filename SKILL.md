@@ -182,7 +182,29 @@ mug = _body | add(_handle)
 
 ---
 
-## 5. Troubleshooting & Best Practices
+## 5. CAD-Kernel Export via FreeCAD (optional)
+
+The native `.step` already lifts planes, cylinders, cones, spheres and tori. Features the polyhedral kernel can only approximate (helical threads, rounded bevels, uniform-thickness shells, swept tubes) stay faceted there. For those, the CLI can replay the script's modelling steps in FreeCAD's OpenCASCADE kernel (Sculta-Pipe dialect, CLI only):
+
+```bash
+sculta eval --out part.FCMacro part.sculta        # standalone FreeCAD Python macro (FreeCAD not needed to write it)
+sculta eval --out part.FCStd part.sculta          # FreeCAD document (runs the macro in freecadcmd)
+sculta eval --exact --out part.step part.sculta   # STEP from the CAD kernel (also .brep, .iges)
+```
+
+The bridge prints one line per part to compare with the mesh diagnostics, e.g. `freecad: bolt type=Solid valid=True vol=0.9046 size=[1.400,1.212,1.340] faces=19 (BSplineSurface:3 Cylinder:7 Plane:9)`. Set `FREECAD_BIN` if `freecadcmd` is not on `PATH`. All named parts are written; the last-modified one is the visible one.
+
+- **Units:** FreeCAD works in mm; the macro scales by the model unit (`units("mm")` or `--unit`, default metres).
+- **Round vs. polygonal:** `cyl`/`cone`/`pipe` are round unless `segs=` is given explicitly and is `<= 12` (`segs=6` stays a true hex prism).
+- **Bevel:** `segs=1` is a chamfer, `segs>=2` a true fillet of radius `w`. Widths are not clamped as in the mesh kernel; an oversized bevel is an error.
+- **Shell:** a real uniform-thickness offset, so inner corners of a beveled enclosure differ slightly from the mesh preview.
+- **Thread:** a true helical sweep of the same trapezoid profile, without the mesh's end run-out.
+- **Tessellated steps:** `subsurf`, `decimate`, `deform`, `remesh`, `solidify`, `bisect`, `extrude`/`inset` (faces), `loft`, `sheet`, `sweep`, `gear`, `text3d`, `load` and instances have no exact equivalent here. Sculta embeds its mesh for that step only and later steps continue exactly on top of it; the CLI reports how many steps stayed tessellated.
+- **Non-uniform `scale`** turns analytic faces into NURBS (still exact, no longer cylinders/planes).
+
+---
+
+## 6. Troubleshooting & Best Practices
 
 - **Through-cuts:** Always make cutting cylinders/boxes taller than the target solid (e.g., cut a `0.4`-thick plate with a `1.0`-tall cylinder) to avoid grazing coplanar ambiguity.
 - **Overlapping joins:** When joining two solids with `add()` (like a bolt head + thread or mug body + handle), overlap them slightly (`0.02` units) rather than kissing at an exact zero-thickness plane.

@@ -35,6 +35,7 @@ cargo build --release
 
 # Evaluate a Sculta-Pipe script, verify watertightness, export .glb/.step/.3mf/.stl/.obj/.blend, render 4-view .png, draw .svg blueprint (add --scene for multi-part assemblies)
 ./target/release/sculta eval --strict --out part.glb --render preview.png --draw blueprint.svg script.sculta
+# Optional FreeCAD bridge (true threads/fillets/offset shells): --out part.FCMacro | --out part.FCStd | --exact --out part.step (needs freecadcmd)
 
 # Run stdio MCP server (4 tools: eval, inspect, tx, export)
 ./target/release/sculta-mcp
