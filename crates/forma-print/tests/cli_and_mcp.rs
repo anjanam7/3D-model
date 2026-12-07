@@ -1448,3 +1448,95 @@ fn print_step_keeps_cavities_and_disjoint_solids() {
         assert_eq!(step.matches("=ORIENTED_CLOSED_SHELL(").count(), hollow);
     }
 }
+
+#[test]
+fn cli_gate_deterministic_exit_codes_0_1_2() {
+    let dir = std::env::temp_dir().join(format!("forma-print-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let model_path = dir.join("bracket.forma");
+    std::fs::write(
+        &model_path,
+        "units(\"mm\")\nplate = box(40, 30, 8, z0=0) | cut(cyl(1.7, 12, z0=-2))\n",
+    )
+    .unwrap();
+
+    // 1. Valid passing contract -> exit 0
+    let pass_spec = dir.join("pass.json");
+    std::fs::write(
+        &pass_spec,
+        r#"{
+            "units": "mm",
+            "bbox_size_mm": [40.0, 30.0, 8.0],
+            "bbox_tol_mm": 0.2,
+            "expected_shells": 1,
+            "min_wall_mm": 1.2,
+            "brim_margin_mm": 5.0,
+            "bores": [{
+                "name": "m3_hole",
+                "center_mm": [0.0, 0.0, 4.0],
+                "axis": [0.0, 0.0, 1.0],
+                "nominal_diameter_mm": 3.4,
+                "fastener": { "standard": "iso273:medium", "size": "M3" }
+            }]
+        }"#,
+    )
+    .unwrap();
+    let out0 = run_cli(
+        &[
+            "gate",
+            model_path.to_str().unwrap(),
+            "--spec",
+            pass_spec.to_str().unwrap(),
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(out0.status.code(), Some(0), "{}", String::from_utf8_lossy(&out0.stderr));
+    let j0: Value = serde_json::from_slice(&out0.stdout).unwrap();
+    assert_eq!(j0["verdict"], "pass");
+    assert!(!j0["exclusions"].as_array().unwrap().is_empty());
+
+    // 2. Failing requirement -> exit 1
+    let fail_spec = dir.join("fail.json");
+    std::fs::write(
+        &fail_spec,
+        r#"{
+            "units": "mm",
+            "bores": [{
+                "name": "too_small_for_m6",
+                "center_mm": [0.0, 0.0, 4.0],
+                "axis": [0.0, 0.0, 1.0],
+                "fastener": { "standard": "iso273:medium", "size": "M6" }
+            }]
+        }"#,
+    )
+    .unwrap();
+    let out1 = run_cli(
+        &[
+            "gate",
+            model_path.to_str().unwrap(),
+            "--spec",
+            fail_spec.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out1.status.code(), Some(1));
+
+    // 3. Invalid contract (units != mm) -> exit 2
+    let bad_spec = dir.join("bad.json");
+    std::fs::write(&bad_spec, r#"{"units": "in"}"#).unwrap();
+    let out2 = run_cli(
+        &[
+            "gate",
+            model_path.to_str().unwrap(),
+            "--spec",
+            bad_spec.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out2.status.code(), Some(2));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

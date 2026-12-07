@@ -2,10 +2,10 @@
 //! orientation, diagnostic heatmaps, and slicer-ready .3mf / .step export.
 
 use forma_print::{
-    default_material_for_printer, get_material, get_printer, list_heat_inserts, list_materials,
-    list_printers, load_input_path, mcp, parse_tech, DfmCheckStatus, DfmOptions, DfmReport,
-    Export3mfOptions, MaterialProfile, OrientCandidate, PrintError, PrinterProfile, Tech,
-    UnitMode, UnitScale, DEFAULT_PRINTER_ID,
+    default_material_for_printer, evaluate_gate, get_material, get_printer, list_heat_inserts,
+    list_materials, list_printers, load_input_path, mcp, parse_tech, DfmCheckStatus, DfmOptions,
+    DfmReport, Export3mfOptions, GateSpec, GateVerdict, MaterialProfile, OrientCandidate,
+    PrintError, PrinterProfile, Tech, UnitMode, UnitScale, DEFAULT_PRINTER_ID,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -63,6 +63,7 @@ fn print_help() {
          \n\
          USAGE:\n\
            forma-print check <input|-> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--heatmap <path.png>] [--skip-wall-thickness] [--layer-height <f64>] [--nozzle <f64>] [--json]\n\
+           forma-print gate <input|-> --spec <spec.json> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--layer-height <f64>] [--nozzle <f64>] [--json]\n\
            forma-print orient <input|-> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--layer-height <f64>] [--nozzle <f64>] [--out <path>] [--json]\n\
            forma-print export <input|-> --out <path.(3mf|step|stl|obj|glb)> [--printer <id>] [--material <id>] [--unit m|mm|auto] [--scale <f64>] [--layer-height <f64>] [--nozzle <f64>] [--orient] [--no-thumbnail] [--modifier <part>] [--json]\n\
            forma-print profiles [--tech fdm|sla|msla|sls] [--json]\n\
@@ -602,6 +603,104 @@ fn run_export(args: &[String]) -> Result<ExitCode, CliErr> {
     Ok(ExitCode::Ok)
 }
 
+fn run_gate(args: &[String]) -> Result<ExitCode, CliErr> {
+    let mut common = CommonFlags::default();
+    let mut printer_explicit = false;
+    let mut spec_path: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let raw = args[i].as_str();
+        let (flag, inline) = split_flag(raw);
+        if flag == "--printer" {
+            printer_explicit = true;
+        }
+        if parse_common_flag(flag, inline, args, &mut i, &mut common)? {
+            continue;
+        }
+        match flag {
+            "--spec" => {
+                spec_path = Some(next_value(args, &mut i, inline, flag)?.to_string());
+            }
+            _ if raw != "-" && raw.starts_with('-') => {
+                return Err(CliErr::usage(format!("unknown flag '{raw}' for gate")));
+            }
+            _ => {
+                if common.input.is_some() {
+                    return Err(CliErr::usage(format!(
+                        "unexpected positional argument '{raw}'"
+                    )));
+                }
+                common.input = Some(raw.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    let input_arg = common
+        .input
+        .as_deref()
+        .ok_or_else(|| CliErr::usage("missing <input> path (or '-' for stdin)"))?;
+    let spec_file = spec_path
+        .as_deref()
+        .ok_or_else(|| CliErr::usage("missing required --spec <spec.json>"))?;
+    let spec_raw = std::fs::read_to_string(spec_file)
+        .map_err(|e| CliErr::usage(format!("cannot read spec '{spec_file}': {e}")))?;
+    let spec = GateSpec::from_json_str(&spec_raw).map_err(CliErr::usage)?;
+
+    let eff_printer = if printer_explicit {
+        common.printer.as_str()
+    } else {
+        spec.printer.as_deref().unwrap_or(common.printer.as_str())
+    };
+    let eff_material = common.material.as_deref().or(spec.material.as_deref());
+    let (printer, material) = resolve_printer_and_material(eff_printer, eff_material)?;
+
+    let loaded = load_input_path(input_arg)?;
+    let unit = loaded.resolve_units_and_scale(common.unit, common.scale)?;
+    let mm_input = loaded.try_scaled_to_mm(unit.scale_to_mm)?;
+
+    let opts = DfmOptions {
+        layer_height_mm: common.layer_height,
+        nozzle_mm: common.nozzle,
+        ..Default::default()
+    };
+    let report = evaluate_gate(&mm_input, &spec, printer, material, &opts)
+        .map_err(CliErr::usage)?;
+
+    if common.json {
+        let s = serde_json::to_string_pretty(&report)
+            .map_err(|e| PrintError::Export(format!("json serialization failed: {e}")))?;
+        println!("{s}");
+    } else {
+        let verdict = match report.verdict {
+            GateVerdict::Pass => "PASS",
+            GateVerdict::Fail => "FAIL",
+        };
+        let failed = report.checked.iter().filter(|c| !c.passed).count();
+        println!(
+            "{verdict} printer={} material={} checked={} failed={} unchecked={} bores={}",
+            report.printer_id,
+            report.material_id,
+            report.checked.len(),
+            failed,
+            report.unchecked.len(),
+            report.bores.len()
+        );
+        for c in report.checked.iter().filter(|c| !c.passed) {
+            println!("  FAIL {}: {}", c.name, c.detail);
+        }
+        for u in &report.unchecked {
+            println!("  UNCHECKED {}: {}", u.name, u.reason);
+        }
+    }
+
+    Ok(match report.verdict {
+        GateVerdict::Pass => ExitCode::Ok,
+        GateVerdict::Fail => ExitCode::RuntimeErr,
+    })
+}
+
 fn run_profiles(args: &[String]) -> Result<ExitCode, CliErr> {
     let mut tech: Option<Tech> = None;
     let mut as_json = false;
@@ -694,6 +793,7 @@ fn run() -> Result<ExitCode, CliErr> {
             Ok(ExitCode::Ok)
         }
         "check" => run_check(&args[1..]),
+        "gate" => run_gate(&args[1..]),
         "orient" => run_orient(&args[1..]),
         "export" => run_export(&args[1..]),
         "profiles" => run_profiles(&args[1..]),

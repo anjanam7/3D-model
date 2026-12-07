@@ -168,6 +168,8 @@ pub struct Scene {
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
     pub max_faces_per_part: usize,
+    pub max_total_instances: usize,
+    pub max_total_faces: usize,
     pub max_statements: usize,
     pub assets: BTreeMap<String, Vec<u8>>,
     pub query_notes: Vec<String>,
@@ -209,6 +211,8 @@ impl Scene {
             allow_fs_import: true,
             fs_import_root: None,
             max_faces_per_part: 200_000,
+            max_total_instances: 4_096,
+            max_total_faces: 1_000_000,
             max_statements: 4_096,
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
@@ -555,6 +559,8 @@ impl Scene {
         // Coordinate changes preserve face counts. Open meshes must remain available for diagnostics.
         out.strict_manifold = false;
         out.max_faces_per_part = 0;
+        out.max_total_instances = 0;
+        out.max_total_faces = 0;
         out.allow_fs_import = self.allow_fs_import;
         out.fs_import_root = self.fs_import_root.clone();
         out.max_statements = self.max_statements;
@@ -1008,12 +1014,48 @@ impl Scene {
         if transforms.is_empty() {
             return Err(SceneError::OpFailed(format!("inst '{name}' requires at least 1 transform")));
         }
+        let existing_other_insts = self
+            .total_instance_count()
+            .saturating_sub(self.instances.get(&name).map_or(0, Vec::len));
+        let new_total_insts = existing_other_insts.saturating_add(transforms.len());
+        if self.max_total_instances > 0 && new_total_insts > self.max_total_instances {
+            return Err(SceneError::OpFailed(format!(
+                "scene instance count {new_total_insts} exceeds safety budget ({})",
+                self.max_total_instances
+            )));
+        }
         if self.max_faces_per_part > 0 && proto.faces.len() > self.max_faces_per_part {
             return Err(SceneError::OpFailed(format!(
                 "instance prototype '{name}' has {} faces, exceeding safety budget ({})",
                 proto.faces.len(),
                 self.max_faces_per_part
             )));
+        }
+        if self.max_total_faces > 0 {
+            let existing_part_faces: usize = self
+                .parts
+                .values()
+                .fold(0usize, |acc, p| acc.saturating_add(p.mesh.faces.len()));
+            let existing_inst_faces: usize = self
+                .instances
+                .iter()
+                .filter(|(k, _)| k.as_str() != name.as_str())
+                .fold(0usize, |acc, (_, list)| {
+                    acc.saturating_add(
+                        list.first()
+                            .map_or(0, |e| e.mesh.faces.len().saturating_mul(list.len())),
+                    )
+                });
+            let added_faces = proto.faces.len().saturating_mul(transforms.len());
+            let new_total_faces = existing_part_faces
+                .saturating_add(existing_inst_faces)
+                .saturating_add(added_faces);
+            if new_total_faces > self.max_total_faces {
+                return Err(SceneError::OpFailed(format!(
+                    "instanced scene faces ({new_total_faces}) exceed safety budget ({})",
+                    self.max_total_faces
+                )));
+            }
         }
         let mut inv = MeshInvariants::compute(&proto);
         if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
@@ -1325,6 +1367,34 @@ impl Scene {
     pub fn merged_scene_mesh(&self) -> Result<PolyMesh, SceneError> {
         if self.parts.is_empty() && self.instances.is_empty() {
             return Err(SceneError::EmptyScene);
+        }
+        let mut total_faces = 0usize;
+        let mut total_verts = 0usize;
+        let mut total_insts = 0usize;
+        for p in self.parts.values() {
+            total_faces = total_faces.saturating_add(p.mesh.faces.len());
+            total_verts = total_verts.saturating_add(p.mesh.verts.len());
+        }
+        for inst_list in self.instances.values() {
+            total_insts = total_insts.saturating_add(inst_list.len());
+            if let Some(first) = inst_list.first() {
+                total_faces = total_faces
+                    .saturating_add(first.mesh.faces.len().saturating_mul(inst_list.len()));
+                total_verts = total_verts
+                    .saturating_add(first.mesh.verts.len().saturating_mul(inst_list.len()));
+            }
+        }
+        if self.max_total_instances > 0 && total_insts > self.max_total_instances {
+            return Err(SceneError::OpFailed(format!(
+                "merged scene instance count ({total_insts}) exceeds safety budget ({})",
+                self.max_total_instances
+            )));
+        }
+        if self.max_total_faces > 0 && (total_faces > self.max_total_faces || total_verts > self.max_total_faces.saturating_mul(3)) {
+            return Err(SceneError::OpFailed(format!(
+                "merged scene geometry ({total_faces} faces, {total_verts} verts) exceeds safety budget ({} faces)",
+                self.max_total_faces
+            )));
         }
         let mut out: Option<PolyMesh> = None;
         for p in self.parts.values() {
