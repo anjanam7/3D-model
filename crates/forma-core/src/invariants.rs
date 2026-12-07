@@ -97,6 +97,7 @@ impl MeshInvariants {
         // Single-pass half-edge collection, face area/tri count, and signed volume!
         let mut half_edges: Vec<(u32, u32, u32, i8)> = Vec::with_capacity(faces * 4);
         let mut corner_count: Vec<u32> = vec![0; verts];
+        let mut face_areas: Vec<f64> = Vec::with_capacity(faces);
         let mut degenerate_faces = 0usize;
         let mut topo_invalid_faces = 0usize;
         let mut consistent_winding = true;
@@ -139,8 +140,10 @@ impl MeshInvariants {
                     }
                 }
                 let f_area = 0.5 * area_vec.len();
-                surface_area += f_area;
-                if f_area < 1e-12 {
+                if f_area.is_finite() && f_area > 0.0 {
+                    surface_area += f_area;
+                    face_areas.push(f_area);
+                } else {
                     degenerate_faces += 1;
                 }
             } else {
@@ -180,6 +183,20 @@ impl MeshInvariants {
         }
 
         half_edges.sort_unstable_by_key(|&(u, v, _, _)| ((u as u64) << 32) | (v as u64));
+
+        // Scale-invariant sliver floor relative to total surface area (unit-independent).
+        let sliver_area_thresh = if surface_area.is_finite() && surface_area > 0.0 {
+            surface_area * 1e-13
+        } else {
+            0.0
+        };
+        if sliver_area_thresh > 0.0 {
+            for &f_area in &face_areas {
+                if f_area < sliver_area_thresh {
+                    degenerate_faces += 1;
+                }
+            }
+        }
 
         let mut parent: Vec<u32> = (0..faces as u32).collect();
         let mut edges = 0usize;
