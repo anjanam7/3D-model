@@ -722,3 +722,21 @@ fn issue_187_glb_primitive_without_material_keeps_the_default() {
     assert_eq!(p.materials[0], forma_core::Material::default());
     assert_eq!(p.faces.iter().filter(|f| f.mat_id == 0).count(), 12);
 }
+
+
+#[test]
+fn decimate_preserves_a_closed_cavity() {
+    use forma_core::boolean::{check_overlapping_components, OverlapCheck};
+    use forma_core::ops::{decimate_mesh, shell_solid};
+    use forma_core::primitives::make_box;
+
+    let cube = make_box(2.0, 2.0, 2.0, 1);
+    let hollow = shell_solid(&cube, 0.2, false, 2).unwrap();
+    let result = decimate_mesh(&hollow, 0.5, None, 3).unwrap();
+    let inv = MeshInvariants::compute(&result);
+    assert!(inv.watertight && inv.components == 2, "{inv:?}");
+    assert_eq!(check_overlapping_components(&result), OverlapCheck::Clear);
+    assert!((inv.volume - MeshInvariants::compute(&hollow).volume).abs() < 1e-9);
+    let simple = decimate_mesh(&cube, 0.5, None, 3).unwrap();
+    assert!(MeshInvariants::compute(&simple).tris < 12);
+}
