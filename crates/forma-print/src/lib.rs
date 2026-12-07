@@ -4,6 +4,8 @@
 pub mod bvh;
 pub mod dfm;
 pub mod export_3mf;
+pub mod fasteners;
+pub mod gate;
 pub mod heatmap;
 pub mod mcp;
 pub mod orient;
@@ -18,6 +20,14 @@ pub use dfm::{
 pub use export_3mf::{
     export_3mf_bytes, export_3mf_scene_bytes, export_step_mm_bytes, export_step_scaled_mm_bytes,
     Export3mfOptions,
+};
+pub use fasteners::{
+    lookup_din974, lookup_heat_insert, lookup_iso273, lookup_iso4762, validate_fastener_bore,
+    ClearanceSeries, Din974Spec, FastenerAuditOutcome, FastenerMiss, Iso273Spec, Iso4762Spec,
+};
+pub use gate::{
+    evaluate_gate, BoreMetrology, DeclaredBore, DeclaredFastener, GateCheckEntry, GateReport,
+    GateSpec, GateUncheckedEntry, GateVerdict,
 };
 pub use heatmap::{
     build_heatmap_mesh, build_heatmap_scene_mesh, merge_scene_for_heatmap, render_heatmap_png,
