@@ -49,7 +49,7 @@ forma eval --strict --out clean.glb --render preview.png cleanup.forma
 ### Operator checklist for dirty or high-poly meshes
 
 - **Heal open holes or multi-shell scans**: run `remesh(voxel_size=0.08)` (pure-Rust Surface Nets voxel remesh) to produce a watertight solid before downstream booleans.
-- **Cut a flat base or split a model in half**: run `bisect(normal=(0, 0, 1), offset=0.0, clear_inner=false)` to slice cleanly with a watertight planar cap.
+- **Cut a flat base or split a model in half**: run `bisect(normal=(0, 0, 1), offset=0.0, clear_inner=false)` to slice a solid with a watertight planar cap. If the retained side contains an existing open boundary, the slice stays uncapped and requires non-strict evaluation.
 - **Reduce triangle count for real-time engines**: run `decimate(ratio=0.5)` or `decimate(faces=2000)` (Link-Condition QEM reduction that preserves `WT=ok NM=0`).
 - **Generate clean UVs and shading normals**: run `unwrap(angle=45, margin=0.01)` followed by `smooth(angle=35, weighted=true)`.
 
