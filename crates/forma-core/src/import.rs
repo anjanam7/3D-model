@@ -634,6 +634,8 @@ fn read_glb_geometry(
                     }
                     let mval = mats_arr?.get(mi)?;
                     let pbr = mval.get("pbrMetallicRoughness");
+                    // glTF 2.0: alpha is ignored unless alphaMode is BLEND or MASK (default OPAQUE).
+                    let uses_alpha = matches!(mval.get("alphaMode").and_then(|v| v.as_str()), Some("BLEND" | "MASK"));
                     let col = pbr
                         .and_then(|p| p.get("baseColorFactor"))
                         .and_then(|v| v.as_array())
@@ -643,7 +645,7 @@ fn read_glb_geometry(
                                 a[0].as_f64().unwrap_or(0.7) as f32,
                                 a[1].as_f64().unwrap_or(0.7) as f32,
                                 a[2].as_f64().unwrap_or(0.7) as f32,
-                                a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                                a.get(3).and_then(|x| x.as_f64()).filter(|_| uses_alpha).unwrap_or(1.0) as f32,
                             ])
                         })
                         .unwrap_or([1.0; 4]);
@@ -680,6 +682,10 @@ fn read_glb_geometry(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
+                    // Slot 0 stays the default material so primitives without one keep it (#187).
+                    if out.materials.is_empty() {
+                        out.materials.push(Material::default());
+                    }
                     let slot = out.materials.len() as u16;
                     out.materials.push(Material {
                         name,
@@ -769,6 +775,7 @@ fn read_glb_geometry(
                     unique = format!("{base}_{suffix}");
                     suffix += 1;
                 }
+                drop_unused_default_slot(&mut out);
                 ensure_outward_winding_if_closed(&mut out);
                 parts.push((unique, std::mem::take(&mut out)));
             } else {
@@ -779,6 +786,7 @@ fn read_glb_geometry(
         }
     }
     if !separate_parts && !out.faces.is_empty() {
+        drop_unused_default_slot(&mut out);
         ensure_outward_winding_if_closed(&mut out);
         parts.push((String::new(), out));
     }
@@ -789,6 +797,16 @@ fn read_glb_geometry(
 }
 
 /// Load the active scene as named CAD parts from a binary glTF file.
+/// Drop the reserved default material slot (#187) when every face has a real material.
+fn drop_unused_default_slot(out: &mut PolyMesh) {
+    if !out.materials.is_empty() && out.faces.iter().all(|f| f.mat_id != 0) {
+        out.materials.remove(0);
+        for f in &mut out.faces {
+            f.mat_id -= 1;
+        }
+    }
+}
+
 pub fn read_glb_parts_file(path: &Path, yup: Option<bool>) -> Result<Vec<(String, PolyMesh)>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
