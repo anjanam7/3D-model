@@ -130,6 +130,7 @@ export interface FormaFeaturesResult {
 export interface FormaObservation {
   ok: boolean;
   elapsed_ms: number;
+  diagnostics_ms?: number;
   parts: Record<string, FormaInvariants>;
   diff: string;
   warnings: string[];

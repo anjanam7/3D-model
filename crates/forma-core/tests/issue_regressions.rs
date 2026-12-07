@@ -722,3 +722,15 @@ fn issue_187_glb_primitive_without_material_keeps_the_default() {
     assert_eq!(p.materials[0], forma_core::Material::default());
     assert_eq!(p.faces.iter().filter(|f| f.mat_id == 0).count(), 12);
 }
+
+
+#[test]
+fn observation_reports_diagnostics_time_separately() {
+    let scene = forma_core::Scene::new();
+    let observation = scene.observe(12.0, None);
+    assert_eq!(observation.elapsed_ms, 12.0);
+    let duration = observation.diagnostics_ms.unwrap();
+    assert!(duration.is_finite() && duration >= 0.0);
+    let json = serde_json::to_value(&observation).unwrap();
+    assert_eq!(json["diagnostics_ms"], duration);
+}

@@ -143,6 +143,9 @@ pub struct SceneTransaction {
 pub struct Observation {
     pub ok: bool,
     pub elapsed_ms: f64,
+    /// Time spent computing and assembling diagnostics, available on native builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_ms: Option<f64>,
     pub parts: BTreeMap<String, MeshInvariants>,
     pub diff: String,
     pub warnings: Vec<String>,
@@ -1372,6 +1375,8 @@ impl Scene {
 
     /// Build a compact (~80-150 token) spatial & topological observation of the scene.
     pub fn observe(&self, elapsed_ms: f64, prev: Option<&BTreeMap<String, MeshInvariants>>) -> Observation {
+        #[cfg(not(target_arch = "wasm32"))]
+        let diagnostics_start = std::time::Instant::now();
         let mut invs = BTreeMap::new();
         let mut warnings = self.eval_warnings.clone();
         let mut lines = vec![String::new()];
@@ -1541,13 +1546,19 @@ impl Scene {
             lines.push(sync);
         }
 
+        let text = lines.join("\n");
+        #[cfg(not(target_arch = "wasm32"))]
+        let diagnostics_ms = Some(diagnostics_start.elapsed().as_secs_f64() * 1000.0);
+        #[cfg(target_arch = "wasm32")]
+        let diagnostics_ms = None;
         Observation {
             ok: all_manifold,
             elapsed_ms,
+            diagnostics_ms,
             parts: invs,
             diff,
             warnings,
-            text: lines.join("\n"),
+            text,
         }
     }
 
