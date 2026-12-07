@@ -9,14 +9,14 @@ Exact interface contracts verified against `wrong-nebula/sculta` `v0.4.6` (`crat
 - **Protocol version**: `"2024-11-05"`.
 - **Server identity**: `{ "name": "sculta-mcp", "version": "0.4.6" }`.
 - **Supported methods**: `initialize`, `ping`, `tools/list`, `tools/call`.
-- **Token budget**: The contributor ceiling is fewer than 800 `o200k` tokens across all four tool definitions.
+- **Token footprint**: `774` `o200k` tokens across all 4 tool definitions (hard contributor ceiling `< 800`).
 
 ### MCP tools
 
 | Tool | Arguments | Defaults / behavior |
 | --- | --- | --- |
-| `eval` | `{ code: string, strict?: boolean, out?: string[], part?: string, scene?: boolean, size?: integer, view?: "quad" \| "front" \| "back" \| "right" \| "left" \| "top" \| "iso" }` | `strict` defaults to `true`. Executes `Sculta-Pipe` transactionally with auto-rollback on error or strict invariant failure. Scalar variables persist across calls (and roll back with `tx`); `_`-prefixed mesh vars stay local. Embeds `SPEC_PIPE` in the tool description. `out` exports or renders the listed paths in the same call (`.png` also returns inline). `scene: true` includes all named parts; `size` and `view` apply to fused previews. |
-| `inspect` | `{ topic?: "deform" \| "curves" \| "uv" \| "normals" \| "remesh" \| "scene", part?: string, lint?: boolean }` | With no `topic`, `part`, or `lint`, returns compact scene state, invariants, and tags. `part` returns that part's compiled features. `lint: true` runs Layer A craftsmanship checks and the pairwise contact graph. With `topic`, returns the domain specification for that topic. |
+| `eval` | `{ code: string, strict?: boolean, out?: string \| string[], part?: string, scene?: boolean, size?: integer, view?: "quad" \| "front" \| "back" \| "right" \| "left" \| "top" \| "iso" }` | `strict` defaults to `true`. Executes `Sculta-Pipe` transactionally with auto-rollback on error or strict invariant failure and auto-lints. Scalar variables persist across calls (and roll back with `tx`); `_`-prefixed mesh vars stay local. Embeds `SPEC_PIPE` in the tool description. `out` exports or renders inline PNGs in 1 turn (`scene: true` includes all named parts; `size` and `view` apply to fused previews). |
+| `inspect` | `{ topic?: "deform" \| "curves" \| "uv" \| "normals" \| "remesh" \| "scene", part?: string, lint?: boolean }` | With no `topic`, `part`, or `lint`, returns compact scene state and invariants. `part` returns that part's tags + compiled features. `lint: true` runs Layer A craftsmanship checks and the pairwise contact graph. With `topic`, returns the domain specification for that topic. |
 | `tx` | `{ action: "checkpoint" \| "rollback" \| "undo" \| "reset", tag?: string }` | `tag` defaults to `"default"`. Mutates or restores O(1) `Arc<PolyMesh>` scene snapshots (including scalar variables and `Scene.unit`). |
 | `export` | `{ path?: string, paths?: string[], part?: string, scene?: boolean, size?: integer, view?: "quad" \| "front" \| "back" \| "right" \| "left" \| "top" \| "iso" }` | Writes `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via local Blender bridge), or `.png` (`size` defaults to `512`). Provide `path` and/or a non-empty `paths` array; omitting both returns `ERR: missing 'path' or non-empty 'paths'`. Named `view` selects the PNG camera. When `scene: true`, exports or renders all named parts together. |
 

@@ -242,7 +242,31 @@ fn resolve_common(args: &Value) -> std::result::Result<CommonResolved, String> {
     })
 }
 
-fn handle_print_check(args: &Value) -> std::result::Result<String, String> {
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn handle_print_check(args: &Value) -> std::result::Result<(String, Option<Vec<u8>>), String> {
     let resolved = resolve_common(args)?;
     let heatmap_out = opt_nonempty_str_arg(args, &["heatmap_out"], "heatmap_out")?.map(str::to_string);
 
@@ -250,6 +274,7 @@ fn handle_print_check(args: &Value) -> std::result::Result<String, String> {
         .loaded_mm
         .audit(resolved.printer, resolved.material, &DfmOptions::default());
 
+    let mut heatmap_png = None;
     if let Some(ref hm_path) = heatmap_out {
         let png = resolved
             .loaded_mm
@@ -257,6 +282,7 @@ fn handle_print_check(args: &Value) -> std::result::Result<String, String> {
             .map_err(|e| e.to_string())?;
         std::fs::write(hm_path, &png)
             .map_err(|e| format!("failed writing heatmap '{hm_path}': {e}"))?;
+        heatmap_png = Some(png);
     }
 
     let out = McpCheckOutput::from_report(
@@ -265,10 +291,11 @@ fn handle_print_check(args: &Value) -> std::result::Result<String, String> {
         resolved.unit_scale,
         heatmap_out,
     );
-    serde_json::to_string_pretty(&out).map_err(|e| format!("json serialization failed: {e}"))
+    let text = serde_json::to_string(&out).map_err(|e| format!("json serialization failed: {e}"))?;
+    Ok((text, heatmap_png))
 }
 
-fn handle_print_prep(args: &Value) -> std::result::Result<String, String> {
+fn handle_print_prep(args: &Value) -> std::result::Result<(String, Option<Vec<u8>>), String> {
     let resolved = resolve_common(args)?;
     let out_path = opt_nonempty_str_arg(args, &["out", "output", "out_path"], "out")?.map(str::to_string);
     let heatmap_out = opt_nonempty_str_arg(args, &["heatmap_out"], "heatmap_out")?.map(str::to_string);
@@ -292,15 +319,26 @@ fn handle_print_prep(args: &Value) -> std::result::Result<String, String> {
         std::fs::write(p, &bytes).map_err(|e| format!("failed writing '{path_str}': {e}"))?;
     }
 
+    let mut heatmap_png = None;
     if let Some(ref hm_path) = heatmap_out {
         let png = oriented
             .render_heatmap_png(&orient_res.report, 512)
             .map_err(|e| e.to_string())?;
         std::fs::write(hm_path, &png)
             .map_err(|e| format!("failed writing heatmap '{hm_path}': {e}"))?;
+        heatmap_png = Some(png);
     }
 
-    let top_candidates: Vec<OrientCandidate> = orient_res.candidates.drain(..).take(5).collect();
+    let best_idx = orient_res.best.index;
+    orient_res
+        .candidates
+        .sort_by(|a, b| a.score.total_cmp(&b.score).then_with(|| a.index.cmp(&b.index)));
+    let top_candidates: Vec<OrientCandidate> = orient_res
+        .candidates
+        .drain(..)
+        .filter(|c| c.index != best_idx)
+        .take(4)
+        .collect();
     let report = McpCheckOutput::from_report(
         orient_res.report,
         oriented.part_count(),
@@ -316,7 +354,8 @@ fn handle_print_prep(args: &Value) -> std::result::Result<String, String> {
         out: out_path,
         heatmap_out,
     };
-    serde_json::to_string_pretty(&out).map_err(|e| format!("json serialization failed: {e}"))
+    let text = serde_json::to_string(&out).map_err(|e| format!("json serialization failed: {e}"))?;
+    Ok((text, heatmap_png))
 }
 
 fn handle_print_export(args: &Value) -> std::result::Result<String, String> {
@@ -371,7 +410,7 @@ fn handle_print_export(args: &Value) -> std::result::Result<String, String> {
         bbox_max_mm: bb.max.to_array(),
         size_mm: sz.to_array(),
     };
-    serde_json::to_string_pretty(&out).map_err(|e| format!("json serialization failed: {e}"))
+    serde_json::to_string(&out).map_err(|e| format!("json serialization failed: {e}"))
 }
 
 fn handle_print_profiles(args: &Value) -> std::result::Result<String, String> {
@@ -384,18 +423,18 @@ fn handle_print_profiles(args: &Value) -> std::result::Result<String, String> {
         "materials": list_materials(tech),
         "heat_inserts": list_heat_inserts(),
     });
-    serde_json::to_string_pretty(&payload).map_err(|e| format!("json serialization failed: {e}"))
+    serde_json::to_string(&payload).map_err(|e| format!("json serialization failed: {e}"))
 }
 
-fn handle_tool_call(name: &str, args: &Value) -> std::result::Result<String, String> {
+fn handle_tool_call(name: &str, args: &Value) -> std::result::Result<(String, Option<Vec<u8>>), String> {
     if !args.is_object() {
         return Err("'arguments' must be an object".into());
     }
     match name {
         "print_check" => handle_print_check(args),
         "print_prep" => handle_print_prep(args),
-        "print_export" => handle_print_export(args),
-        "print_profiles" => handle_print_profiles(args),
+        "print_export" => handle_print_export(args).map(|t| (t, None)),
+        "print_profiles" => handle_print_profiles(args).map(|t| (t, None)),
         other => Err(format!("unknown tool '{other}'")),
     }
 }
@@ -462,25 +501,37 @@ pub fn handle_jsonrpc_value(req: &Value) -> Option<Value> {
                 None | Some(Value::Null) => json!({}),
                 Some(v) => v.clone(),
             };
-            let (is_err, text) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (is_err, text, maybe_png) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 handle_tool_call(name, &args)
             })) {
-                Ok(Ok(text)) => (false, text),
-                Ok(Err(e)) => (true, format!("ERR: {e}")),
+                Ok(Ok((text, maybe_png))) => (false, text, maybe_png),
+                Ok(Err(e)) => (true, format!("ERR: {e}"), None),
                 Err(payload) => {
                     let msg = payload
                         .downcast_ref::<&str>()
                         .copied()
                         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                         .unwrap_or("internal panic");
-                    (true, format!("ERR: internal panic in tool '{name}': {msg}"))
+                    (true, format!("ERR: internal panic in tool '{name}': {msg}"), None)
                 }
             };
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            if !is_err {
+                if let Some(png) = maybe_png {
+                    if !png.is_empty() {
+                        content.push(json!({
+                            "type": "image",
+                            "data": base64_encode(&png),
+                            "mimeType": "image/png"
+                        }));
+                    }
+                }
+            }
             json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "content": [{ "type": "text", "text": text }],
+                    "content": content,
                     "isError": is_err
                 }
             })
