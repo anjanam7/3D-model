@@ -567,7 +567,7 @@ fn read_glb_geometry(
         for prim in prims {
             // Mode defaults to 4 (TRIANGLES)
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
-            if mode != 4 {
+            if !matches!(mode, 4 | 5) {
                 continue;
             }
             let Some(pos_acc_i) = prim.get("attributes").and_then(|a| a.get("POSITION")).and_then(|v| v.as_u64()) else {
@@ -747,12 +747,13 @@ fn read_glb_geometry(
                 local_v
             };
 
-            for tri in indices.chunks_exact(3) {
+            let stride = if mode == 5 { 1 } else { 3 };
+            for (i, tri) in indices.windows(3).step_by(stride).enumerate() {
                 if face_count >= MAX_IMPORT_FACES {
                     return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
                 }
                 if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
-                    let ordered = if flip_winding {
+                    let ordered = if flip_winding ^ (mode == 5 && i % 2 != 0) {
                         [tri[0], tri[2], tri[1]]
                     } else {
                         [tri[0], tri[1], tri[2]]
