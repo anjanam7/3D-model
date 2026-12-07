@@ -49,6 +49,11 @@ pub fn extrude_faces(
     if !offset.is_finite() {
         return Err(format!("extrude: distance must be finite (got {dist})"));
     }
+    let bb = mesh.aabb();
+    let diag = if bb.min.x <= bb.max.x { (bb.max - bb.min).len() } else { 0.0 };
+    if offset.len() <= diag * 1e-12 {
+        return Ok(mesh.clone());
+    }
 
     // Inward extrusion (offset against the selected faces' own normals) cannot be built by
     // stitching walls: they would fold back through the solid and the moved cap would pass
