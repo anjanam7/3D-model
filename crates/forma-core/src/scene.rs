@@ -892,7 +892,7 @@ impl Scene {
             return Err(SceneError::InvariantViolation {
                 part: name.to_string(),
                 reason: format!(
-                    "overlapping/self-intersecting multi-shell {kind_label} ({} components overlap; use union=true or separate instances)",
+                    "overlapping/self-intersecting multi-shell {kind_label} ({} components overlap or have inverted exterior winding; use union=true or separate instances)",
                     inv.components
                 ),
             });
@@ -945,7 +945,7 @@ impl Scene {
             )));
         }
         let mut inv = MeshInvariants::compute(&mesh);
-        if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
+        if inv.components == 1 && inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
             mesh.flip_winding();
             inv = MeshInvariants::compute(&mesh);
         }

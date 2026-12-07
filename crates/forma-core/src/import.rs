@@ -13,7 +13,7 @@ const MAX_IMPORT_FACES: usize = 200_000;
 
 fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
     let inv = crate::invariants::MeshInvariants::compute(mesh);
-    if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
+    if inv.components == 1 && inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
         mesh.flip_winding();
     }
 }
