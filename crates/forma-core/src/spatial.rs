@@ -578,11 +578,8 @@ pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
     let scale = bba.size().len().max(bbb.size().len()).max(1e-12);
     let contact_eps = (1e-5 * scale).min(1e-5);
     let contact_eps2 = contact_eps * contact_eps;
-    let ov_x = bba.max.x.min(bbb.max.x) - bba.min.x.max(bbb.min.x);
-    let ov_y = bba.max.y.min(bbb.max.y) - bba.min.y.max(bbb.min.y);
-    let ov_z = bba.max.z.min(bbb.max.z) - bba.min.z.max(bbb.min.z);
     let flush_eps = 1e-4 * scale;
-    let aabb_strictly_overlaps = ov_x > flush_eps && ov_y > flush_eps && ov_z > flush_eps;
+    let aabb_strictly_overlaps = aabb_strictly_overlaps_for_contact(&bba, &bbb, flush_eps);
     let contained = d2.is_finite()
         && aabb_strictly_overlaps
         && (has_contained_component(a, &tris_b, &bbb) || has_contained_component(b, &tris_a, &bba));
@@ -593,7 +590,7 @@ pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
     } else if !touching {
         (false, false)
     } else if !aabb_strictly_overlaps {
-        // AABBs overlap by <= 1e-4*scale along at least one axis: flush mating contact.
+        // AABBs overlap by <= flush_eps (bounded by 25% of the thinner part) along >= 1 axis.
         (false, true)
     } else {
         let bvh_b_ref = bvh_b.unwrap_or_else(|| SpatialBvh::build(&tris_b));
@@ -680,6 +677,26 @@ fn strict_piercing_witness(edges: &[Vec3; 3], face: &[Vec3; 3], eps: f64, nudge:
     None
 }
 
+#[inline]
+fn aabb_overlap_extents(bba: &Aabb, bbb: &Aabb) -> (f64, f64, f64) {
+    (
+        bba.max.x.min(bbb.max.x) - bba.min.x.max(bbb.min.x),
+        bba.max.y.min(bbb.max.y) - bba.min.y.max(bbb.min.y),
+        bba.max.z.min(bbb.max.z) - bba.min.z.max(bbb.min.z),
+    )
+}
+
+#[inline]
+fn aabb_strictly_overlaps_for_contact(bba: &Aabb, bbb: &Aabb, flush_eps: f64) -> bool {
+    let sa = bba.size();
+    let sb = bbb.size();
+    let (ov_x, ov_y, ov_z) = aabb_overlap_extents(bba, bbb);
+    let flush_x = flush_eps.min(0.25 * sa.x.min(sb.x));
+    let flush_y = flush_eps.min(0.25 * sa.y.min(sb.y));
+    let flush_z = flush_eps.min(0.25 * sa.z.min(sb.z));
+    ov_x > flush_x && ov_y > flush_y && ov_z > flush_z
+}
+
 fn has_deep_penetration(
     tris_a: &[FastTri],
     tris_b: &[FastTri],
@@ -689,8 +706,23 @@ fn has_deep_penetration(
     bbb: &Aabb,
     scale: f64,
 ) -> bool {
-    let eps = (1e-4 * scale).max(1e-9);
-    let nudge = (2e-4 * scale).max(1e-7);
+    let (ov_x, ov_y, ov_z) = aabb_overlap_extents(bba, bbb);
+    let min_ov = ov_x.min(ov_y).min(ov_z).max(0.0);
+    let eff_scale = if min_ov > 0.0 {
+        scale.min(min_ov * 100.0).max(1e-9 * scale)
+    } else {
+        scale
+    };
+    let eps = if min_ov > 0.0 {
+        (1e-4 * eff_scale).min(0.1 * min_ov).max(1e-12 * eff_scale)
+    } else {
+        (1e-4 * eff_scale).max(1e-9)
+    };
+    let nudge = if min_ov > 0.0 {
+        (2e-4 * eff_scale).min(0.25 * min_ov).max(1e-11 * eff_scale)
+    } else {
+        (2e-4 * eff_scale).max(1e-7)
+    };
     let min_clear_sq = (eps * 0.25) * (eps * 0.25);
     let is_strictly_inside = |p: Vec3, dst: &[FastTri], dst_bvh: &SpatialBvh, dst_bb: &Aabb| -> bool {
         if !dst_bb.overlaps(&Aabb { min: p, max: p }, 0.0) || !point_inside_tris(dst, p) {
@@ -796,12 +828,10 @@ pub fn classify_contact(
     }
 
     // Disambiguate flush mating contact vs volumetric interpenetration:
-    // if AABBs overlap by <= 1e-4*scale along any axis, the parts only touch along a plane.
-    let ov_x = bba.max.x.min(bbb.max.x) - bba.min.x.max(bbb.min.x);
-    let ov_y = bba.max.y.min(bbb.max.y) - bba.min.y.max(bbb.min.y);
-    let ov_z = bba.max.z.min(bbb.max.z) - bba.min.z.max(bbb.min.z);
+    // if AABBs overlap by <= flush_eps (capped at 25% of the thinner part) along any axis,
+    // the parts only touch along a plane; thin parts wholly buried inside larger parts stay Intersecting.
     let flush_eps = 1e-4 * scale;
-    if ov_x <= flush_eps || ov_y <= flush_eps || ov_z <= flush_eps {
+    if !aabb_strictly_overlaps_for_contact(&bba, &bbb, flush_eps) {
         return (ContactKind::FlushContact, 0.0);
     }
 
