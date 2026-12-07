@@ -63,6 +63,7 @@ export interface ScultaInvariants {
   tris: number;
   watertight: boolean;
   non_manifold_edges: number;
+  non_manifold_verts: number;
   boundary_edges: number;
   euler: number;
   genus: number;
@@ -105,6 +106,7 @@ export interface ScultaCylindricalFeature {
 
 export interface ScultaWallThickness {
   min: number;
+  p01: number;
   median: number;
   samples: number;
 }
@@ -126,6 +128,16 @@ export interface ScultaFeaturesResult {
   unit: ScultaUnit | string;
   text: string;
   features: ScultaMeshFeatures;
+}
+
+export interface ScultaInspectResult {
+  ok: boolean;
+  elapsed_ms: number;
+  part: string;
+  unit: ScultaUnit | string;
+  invariants: ScultaInvariants;
+  features: ScultaMeshFeatures;
+  text: string;
 }
 
 export interface ScultaObservation {
@@ -225,6 +237,11 @@ export class ScultaEngine {
   spec(opts?: EngineSpecOptions): string;
   /** Return an on-demand domain spec (`deform|curves|uv|remesh|scene`). */
   specTopic(topic: string): string;
+  /** Inspect raw mesh bytes (`.glb`, `.obj`, `.stl`) without mutating a session. */
+  inspectBytes(
+    bytes: Uint8Array,
+    opts?: { ext?: string; name?: string; unit?: ScultaUnit | string; yup?: boolean }
+  ): ScultaInspectResult;
   /** Create a new stateful modeling session. */
   createSession(): ScultaSession;
 }
