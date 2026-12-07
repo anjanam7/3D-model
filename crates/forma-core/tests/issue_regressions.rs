@@ -727,15 +727,36 @@ fn issue_187_glb_primitive_without_material_keeps_the_default() {
 fn issue_282_shell_open_top_on_cone_is_byte_deterministic() {
     use forma_core::export::export_mesh_bytes;
     use forma_core::ops::shell_solid;
-    use forma_core::primitives::make_cone;
+    use forma_core::primitives::{make_cone, make_loft};
 
     let cone = make_cone(0.6, 1.6, 2.4, 32, 1);
-    let baseline = export_mesh_bytes(&shell_solid(&cone, 0.08, true, 2).unwrap(), "glb").unwrap();
-    for _ in 0..8 {
-        let shelled = shell_solid(&cone, 0.08, true, 2).unwrap();
-        let inv = MeshInvariants::compute(&shelled);
-        assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0, "{inv:?}");
-        let glb = export_mesh_bytes(&shelled, "glb").unwrap();
-        assert_eq!(glb, baseline, "shell(open_top=true) on cone must produce byte-identical GLBs");
+    let loft = make_loft(
+        &[
+            (0.0, vec![(0.0, 0.0), (2.0, 0.0), (2.0, 2.0)]),
+            (2.0, vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0)]),
+        ],
+        16,
+        2,
+    )
+    .unwrap();
+
+    for (label, mesh, open_top) in [
+        ("cone open_top", &cone, true),
+        ("cone closed", &cone, false),
+        ("tapered loft open_top", &loft, true),
+        ("tapered loft closed", &loft, false),
+    ] {
+        let baseline =
+            export_mesh_bytes(&shell_solid(mesh, 0.08, open_top, 3).unwrap(), "glb").unwrap();
+        for run in 0..5 {
+            let shelled = shell_solid(mesh, 0.08, open_top, 3).unwrap();
+            let inv = MeshInvariants::compute(&shelled);
+            assert!(
+                inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0,
+                "{label} run {run}: {inv:?}"
+            );
+            let glb = export_mesh_bytes(&shelled, "glb").unwrap();
+            assert_eq!(glb, baseline, "{label} run {run} must produce byte-identical GLBs");
+        }
     }
 }
