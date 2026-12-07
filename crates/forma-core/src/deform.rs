@@ -1042,7 +1042,9 @@ pub fn deform_curve(
     for v in &mut out.verts {
         let (u, lx, ly) = match axis {
             'x' | 'X' => ((v.x - min_t) / span_t, v.y - c.y, v.z - c.z),
-            'y' | 'Y' => ((v.y - min_t) / span_t, v.x - c.x, v.z - c.z),
+            // (T, N, B) with B = T x N is right-handed; along +Y, N=+X and B=-Z, so negate Z offset
+            // to preserve right-handed chirality without reflecting across XY.
+            'y' | 'Y' => ((v.y - min_t) / span_t, v.x - c.x, -(v.z - c.z)),
             _ => ((v.z - min_t) / span_t, v.x - c.x, v.y - c.y),
         };
         let target_s = u.clamp(0.0, 1.0) * total_len;
