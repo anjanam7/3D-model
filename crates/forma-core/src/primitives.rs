@@ -640,6 +640,7 @@ pub fn make_extrude_2d(pts_2d: &[(f64, f64)], z0: f64, z1: f64, op_id: u32) -> R
     if !z0.is_finite() || !z1.is_finite() || (z1 - z0).abs() <= 1e-9 {
         return Err(format!("extrude_2d requires |z1 - z0| > 0 (got z0={z0}, z1={z1})"));
     }
+    let (z_lo, z_hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
     // Ensure CCW winding in XY
     let mut area2 = 0.0;
     let n = pts_2d.len();
@@ -661,8 +662,8 @@ pub fn make_extrude_2d(pts_2d: &[(f64, f64)], z0: f64, z1: f64, op_id: u32) -> R
     let mut bot = Vec::with_capacity(n);
     let mut top = Vec::with_capacity(n);
     for &(x, y) in &pts {
-        bot.push(m.add_vert(Vec3::new(x, y, z0)));
-        top.push(m.add_vert(Vec3::new(x, y, z1)));
+        bot.push(m.add_vert(Vec3::new(x, y, z_lo)));
+        top.push(m.add_vert(Vec3::new(x, y, z_hi)));
     }
     for i in 0..n {
         let j = (i + 1) % n;
