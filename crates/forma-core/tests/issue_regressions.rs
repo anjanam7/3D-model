@@ -722,3 +722,19 @@ fn issue_187_glb_primitive_without_material_keeps_the_default() {
     assert_eq!(p.materials[0], forma_core::Material::default());
     assert_eq!(p.faces.iter().filter(|f| f.mat_id == 0).count(), 12);
 }
+
+#[test]
+fn subdivided_spur_gear_accepts_a_hub_cut() {
+    use forma_core::boolean::{boolean_op, BoolOp};
+    use forma_core::ops::subsurf_catmull_clark;
+    use forma_core::primitives::{make_box, make_gear};
+
+    let gear = make_gear(21, 0.55, 0.5, 20.0, 0.0, 1).unwrap();
+    let smoothed = subsurf_catmull_clark(&gear, 1, 2);
+    let tool = make_box(0.5, 0.5, 2.0, 3);
+    let cut = boolean_op(&smoothed, &tool, BoolOp::Difference, None, 4).unwrap();
+    let inv = MeshInvariants::compute(&cut);
+    assert!(inv.watertight && inv.consistent_winding, "{inv:?}");
+    assert_eq!(inv.genus, 1);
+    assert!(inv.volume < MeshInvariants::compute(&smoothed).volume);
+}
