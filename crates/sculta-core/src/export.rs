@@ -1129,7 +1129,7 @@ pub fn write_obj_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(mesh.verts.len() * 32 + mesh.faces.len() * 20);
     writeln!(out, "# Exported by sculta-core 0.4").map_err(|e| e.to_string())?;
     for v in &mesh.verts {
-        writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+        writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.z, -v.y).map_err(|e| e.to_string())?; // OBJ is Y-up
     }
     for face in &mesh.faces {
         write!(out, "f").map_err(|e| e.to_string())?;
@@ -1165,7 +1165,7 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
         writeln!(out, "o {}", if clean_name.is_empty() { "part" } else { &clean_name })
             .map_err(|e| e.to_string())?;
         for v in &mesh.verts {
-            writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+            writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.z, -v.y).map_err(|e| e.to_string())?; // OBJ is Y-up
         }
         for face in &mesh.faces {
             write!(out, "f").map_err(|e| e.to_string())?;

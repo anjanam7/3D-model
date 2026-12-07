@@ -597,7 +597,8 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     assert_eq!(mir_inv.components, 1, "inactive scene 1 node must not be imported");
 
     // 4. Open mesh must NOT be inverted by ensure_outward_winding_if_closed
-    let open_obj = b"v 0 0 -10\nv 1 0 -10\nv 1 1 -10\nv 0 1 -10\nf 1 2 3 4\n";
+    // (OBJ is Y-up: these vertices are the quad z = -10 with a +Z normal once imported)
+    let open_obj = b"v 0 -10 0\nv 1 -10 0\nv 1 -10 -1\nv 0 -10 -1\nf 1 2 3 4\n";
     let open_mesh = read_obj_bytes(open_obj).unwrap();
     let n = open_mesh.face_normal(0);
     assert!(n.z > 0.99, "open quad +Z normal must not be inverted at negative Z, got {n:?}");

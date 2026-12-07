@@ -64,7 +64,7 @@ pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
             if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                 return Err("OBJ contains non-finite vertex coordinate".into());
             }
-            let p = Vec3::new(x, y, z);
+            let p = Vec3::new(x, -z, y); // OBJ is Y-up -> Sculta Z-up
             raw_bb.include(p);
             raw_verts.push(p);
         } else if tag == "f" {
