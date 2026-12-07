@@ -26,6 +26,13 @@ fn weld_key(v: Vec3) -> (i64, i64, i64) {
     )
 }
 
+// OBJ and STL contain explicit coordinates. Weld coincident positions without
+// snapping distinct vertices to the fixed GLB import grid.
+fn exact_position_key(v: Vec3) -> (u64, u64, u64) {
+    let bits = |x: f64| if x == 0.0 { 0 } else { x.to_bits() };
+    (bits(v.x), bits(v.y), bits(v.z))
+}
+
 /// Import a Wavefront `.obj` mesh from bytes (supports `v`, `f`, `v/vt/vn`, negative indices, n-gons).
 pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     if bytes.len() > MAX_IMPORT_BYTES {
@@ -34,7 +41,7 @@ pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("OBJ invalid UTF-8: {e}"))?;
     let mut raw_verts: Vec<Vec3> = Vec::new();
     let mut mesh = PolyMesh::new();
-    let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    let mut weld: HashMap<(u64, u64, u64), usize> = HashMap::new();
 
     for line in text.lines() {
         let l = line.split('#').next().unwrap_or("").trim();
@@ -77,7 +84,7 @@ pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                     return Err(format!("OBJ vertex index {raw_idx} out of range"));
                 }
                 let p = raw_verts[vi];
-                let mapped = *weld.entry(weld_key(p)).or_insert_with(|| mesh.add_vert(p));
+                let mapped = *weld.entry(exact_position_key(p)).or_insert_with(|| mesh.add_vert(p));
                 if face_verts.last().copied() != Some(mapped) {
                     face_verts.push(mapped);
                 }
@@ -107,7 +114,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
         let n_tris = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         if n_tris > 0 && n_tris <= MAX_IMPORT_FACES && 84 + n_tris * 50 == bytes.len() {
             let mut mesh = PolyMesh::new();
-            let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(n_tris);
+            let mut weld: HashMap<(u64, u64, u64), usize> = HashMap::with_capacity(n_tris);
             for i in 0..n_tris {
                 let base = 84 + i * 50 + 12; // skip normal (12 bytes)
                 let mut tri = [0usize; 3];
@@ -120,7 +127,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                         return Err("STL contains non-finite vertex".into());
                     }
                     let p = Vec3::new(x, y, z);
-                    *slot = *weld.entry(weld_key(p)).or_insert_with(|| mesh.add_vert(p));
+                    *slot = *weld.entry(exact_position_key(p)).or_insert_with(|| mesh.add_vert(p));
                 }
                 if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
                     mesh.add_face(SmallVec::from_slice(&tri), 0, Some("imported"));
@@ -137,7 +144,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     // Fallback: ASCII STL
     let text = std::str::from_utf8(bytes).map_err(|_| "STL is neither valid binary nor UTF-8 ASCII".to_string())?;
     let mut mesh = PolyMesh::new();
-    let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
+    let mut weld: HashMap<(u64, u64, u64), usize> = HashMap::new();
     let mut cur: Vec<usize> = Vec::with_capacity(3);
     for line in text.lines() {
         let l = line.trim();
@@ -150,7 +157,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                 return Err("ASCII STL contains non-finite vertex".into());
             }
             let p = Vec3::new(x, y, z);
-            let vi = *weld.entry(weld_key(p)).or_insert_with(|| mesh.add_vert(p));
+            let vi = *weld.entry(exact_position_key(p)).or_insert_with(|| mesh.add_vert(p));
             cur.push(vi);
             if cur.len() == 3 {
                 if mesh.faces.len() >= MAX_IMPORT_FACES {
