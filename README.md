@@ -288,6 +288,15 @@ Contributions are welcome! Start here:
 
 ---
 
+## Star history
+
+<a href="https://gitstars.io/repo/github/wrong-nebula/forma">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://gitstars.io/api/embed/gitstars.svg?provider=github&repo=wrong-nebula%2Fforma&theme=dark&range=90d&metric=stars">
+    <img alt="GitHub star history for wrong-nebula/forma" src="https://gitstars.io/api/embed/gitstars.svg?provider=github&repo=wrong-nebula%2Fforma&theme=light&range=90d&metric=stars">
+  </picture>
+</a>
+
 ## License
 
 GNU General Public License v3.0 or later (`GPL-3.0-or-later`) — see [`LICENSE`](LICENSE).
