@@ -112,3 +112,20 @@ fn output_write_errors_preserve_earlier_files_and_use_the_requested_format() {
     }
     std::fs::remove_dir(dir).expect("remove empty test directory");
 }
+
+#[test]
+fn max_faces_flag_sets_the_per_part_face_budget() {
+    // 1. A budget below the part's face count rejects it
+    let (code, _, stderr) = run_forma(&["eval", "--max-faces", "4", "-"], "a = box(1,1,1)\n");
+    assert_eq!(code, 1, "stderr={stderr}");
+    assert!(stderr.contains("exceeding safety budget (4)"), "stderr={stderr}");
+
+    // 2. 0 disables the budget
+    let (code0, stdout0, stderr0) = run_forma(&["eval", "--max-faces", "0", "-"], "a = box(1,1,1)\n");
+    assert_eq!(code0, 0, "stderr={stderr0}");
+    assert!(stdout0.contains("WT=ok"));
+
+    // 3. A non-numeric value is invalid CLI usage
+    let (code_bad, _, _) = run_forma(&["eval", "--max-faces", "lots", "-"], "a = box(1,1,1)\n");
+    assert_eq!(code_bad, 2);
+}

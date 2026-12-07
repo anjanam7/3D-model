@@ -1,7 +1,7 @@
 //! forma: Unix-composable headless 3D modeling CLI for AI agents.
 //!
 //! Usage:
-//!   forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--out FILE] [--render PNG] [--draw SVG] [file|-]
+//!   forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--max-faces N] [--no-fs] [--allow-import-dir DIR] [--json] [--scene] [--out FILE] [--render PNG] [--draw SVG] [file|-]
 //!   forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]
 //!   forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]
 //!   forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>
@@ -24,7 +24,7 @@ fn print_help() {
         "forma {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\
          \n\
          USAGE:\n\
-           forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
+           forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--max-faces N] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
            forma lint [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--json] [--dialect pipe|compact] [file|-]\n\
            forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
            forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
@@ -43,6 +43,7 @@ fn print_help() {
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
            --strict/--no-strict  Enforce watertight manifold geometry (default: --strict)\n\
+           --max-faces N         Per-part face budget; 0 disables it (default: 200000)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
            --contact-tolerance L Absolute NEAR_GAP window in model units (default: 5e-4 * scene diagonal)\n\
            --report-disjoint     Also list DISJOINT pairs in the contact graph\n\
@@ -245,6 +246,7 @@ fn main() {
     let mut dialect = Dialect::Pipe;
     let mut unit: Option<Unit> = None;
     let mut strict = true;
+    let mut max_faces: Option<usize> = None;
     let mut allow_fs_import = true;
     let mut fs_import_root: Option<PathBuf> = None;
     let mut critique = is_lint_cmd;
@@ -342,6 +344,17 @@ fn main() {
                 strict = false;
                 i += 1;
             }
+            "--max-faces" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --max-faces requires face count integer");
+                    process::exit(2);
+                }
+                max_faces = Some(args[i + 1].parse().unwrap_or_else(|_| {
+                    eprintln!("ERR: invalid --max-faces '{}': expected non-negative integer", args[i + 1]);
+                    process::exit(2);
+                }));
+                i += 2;
+            }
             "--no-fs" => {
                 allow_fs_import = false;
                 i += 1;
@@ -435,6 +448,9 @@ fn main() {
 
     let mut scene = Scene::new();
     scene.strict_manifold = strict;
+    if let Some(n) = max_faces {
+        scene.max_faces_per_part = n;
+    }
     scene.allow_fs_import = allow_fs_import;
     scene.fs_import_root = fs_import_root;
     if let Some(u) = unit {
