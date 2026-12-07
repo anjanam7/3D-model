@@ -722,3 +722,20 @@ fn issue_187_glb_primitive_without_material_keeps_the_default() {
     assert_eq!(p.materials[0], forma_core::Material::default());
     assert_eq!(p.faces.iter().filter(|f| f.mat_id == 0).count(), 12);
 }
+
+#[test]
+fn box_all_edge_bevel_uses_the_requested_number_of_segments() {
+    use forma_core::ops::bevel_edges_with_warning;
+    use forma_core::primitives::make_box;
+    use forma_core::selector::EdgeSelector;
+
+    let mesh = make_box(2.0, 3.0, 4.0, 1);
+    let (chamfer, _) = bevel_edges_with_warning(&mesh, &EdgeSelector::All, 0.25, 1, 2).unwrap();
+    let (rounded, warn) = bevel_edges_with_warning(&mesh, &EdgeSelector::All, 0.25, 3, 2).unwrap();
+    let inv = MeshInvariants::compute(&rounded);
+    assert_eq!(warn, None);
+    assert!(inv.watertight && inv.consistent_winding, "{inv:?}");
+    assert_eq!(inv.faces, 6 + 12 * 3 + 8 * 9);
+    assert!(inv.volume > MeshInvariants::compute(&chamfer).volume);
+    assert_eq!(inv.size, [2.0, 3.0, 4.0]);
+}

@@ -1026,8 +1026,9 @@ fn test_bevel_vertical_after_hole_cut_and_curved_wall_guard() {
         "smooth cylinder has no sharp vertical corners to bevel"
     );
 
-    // 3. Fallback general polyhedron bevel with segs > 1 emits warning via bevel_edges_with_warning
-    let b = forma_core::primitives::make_box(2.0, 2.0, 2.0, 1);
+    // 3. A rotated box still uses the general polyhedron fallback for multiple segments.
+    let mut b = forma_core::primitives::make_box(2.0, 2.0, 2.0, 1);
+    b.rotate_deg(0.0, 0.0, 17.0);
     let (res, warn) = forma_core::ops::bevel_edges_with_warning(&b, &EdgeSelector::All, 0.3, 4, 2).unwrap();
     assert!(MeshInvariants::compute(&res).is_valid_solid());
     assert!(warn.is_some_and(|w| w.contains("fell back to 1-segment chamfer")));
