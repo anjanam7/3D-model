@@ -146,7 +146,7 @@ curl -fsSL https://raw.githubusercontent.com/wrong-nebula/forma/main/SKILL.md -o
 
 ## 6. Run a verified end-to-end smoke test
 
-Run a strict flanged-plate build, cross-section query, geometric feature compilation, GLB export, 4-view studio PNG render, and SVG blueprint into `/tmp/forma-setup-check`.
+Run a strict flanged-plate build, cross-section query, GLB export, 4-view studio PNG render, and SVG blueprint into `/tmp/forma-setup-check`. The shared smoke test does not use `features()`, which the published npm package `forma-3d@0.4.5` does not recognize.
 
 Substitute `<FORMA_CMD>` with either `npx -y forma-3d` (Path A) or `~/src/forma/target/release/forma` (Path B). Use `units("mm")` if the person picked millimeters in Step 1 (scaling dimensions by 10x or keeping meters as below):
 
@@ -161,7 +161,6 @@ flange = box(4, 2, 0.4)
   | cut(cyl(0.5, 1))
   | cut(cyl(0.25, 1), at=[(-1.4,-0.5,0), (-1.4,0.5,0), (1.4,-0.5,0), (1.4,0.5,0)])
 section(flange, 0.0)
-features(flange)
 EOF
 ```
 
@@ -172,8 +171,9 @@ If on Path B (native CLI), also verify direct mesh feature inspection on the exp
 ```
 
 **Check:**
-1. Exit code is `0` and stdout contains `WT=ok`, `NM=0`, `B=0`, `g=5`, `loops=6`, `planes(6):`, and `cylinders(5):`.
+1. Exit code is `0` and stdout contains `WT=ok`, `NM=0`, `B=0`, `g=5`, and `loops=6`.
 2. `ls -lh /tmp/forma-setup-check/flange.{glb,png,svg}` shows three non-empty files.
-3. Report to the person: installed mode/version, configured MCP/Skill paths, smoke-test verification results, and any remaining action waiting on them (such as reloading their IDE). Offer to delete `/tmp/forma-setup-check` once they have inspected the preview.
+3. On Path B only, the separate `forma inspect` command exits successfully and reports mesh geometry.
+4. Report to the person: installed mode/version, configured MCP/Skill paths, smoke-test verification results, and any remaining action waiting on them (such as reloading their IDE). Offer to delete `/tmp/forma-setup-check` once they have inspected the preview.
 
 End of setup file.
