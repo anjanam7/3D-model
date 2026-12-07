@@ -2698,6 +2698,8 @@ pub fn array_radial(
     array_radial_ex(mesh, count, 0.0, 'z', union_all, op_id)
 }
 
+const DECIMATE_BORDER_WEIGHT: f64 = 4.0;
+const DECIMATE_MIN_COS: f64 = 0.25;
 /// Topology-preserving Quadric Error Metric (QEM) mesh decimation with Edelsbrunner Link-Condition.
 /// Reduces face count toward `target_ratio` (in `(0.05..=1.0]`) or `target_faces` while keeping
 /// watertight manifold solids watertight (`NM=0`) and preventing normal flips.
@@ -2792,6 +2794,36 @@ pub fn decimate_mesh(
         }
         for &vi in t {
             v_tris[vi].push(ti);
+        }
+    }
+
+    // Garland-Heckbert constraint planes on open borders, non-manifold edges and material
+    // seams, so holes don't widen, thin parts (teeth) keep their rims and colour borders stay where they were.
+    {
+        let mut ecount: std::collections::HashMap<(usize, usize), (u32, u16, bool, usize)> = std::collections::HashMap::new();
+        for (ti, (t, mat, _)) in tris.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                let key = if a < b { (a, b) } else { (b, a) };
+                let e = ecount.entry(key).or_insert((0, *mat, false, ti));
+                e.0 += 1;
+                if e.1 != *mat { e.2 = true; }
+            }
+        }
+        for (&(a, b), &(cnt, _, seam, ti)) in &ecount {
+            if cnt == 2 && !seam { continue; }
+            let t = tris[ti].0;
+            let fnrm = (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]);
+            let ed = verts[b] - verts[a];
+            let el = ed.len();
+            if el < 1e-12 || fnrm.len() < 1e-18 { continue; }
+            let cn = ed.cross(fnrm).normalized();
+            if cn.len_sq() < 0.5 { continue; }
+            let nw = cn * (DECIMATE_BORDER_WEIGHT * el);
+            let dw = -nw.dot(verts[a]);
+            let pq = Quadric::from_plane(nw.x, nw.y, nw.z, dw);
+            quadrics[a].add_assign(&pq);
+            quadrics[b].add_assign(&pq);
         }
     }
 
@@ -2973,7 +3005,7 @@ pub fn decimate_mesh(
             let p2 = if t[2] == u || t[2] == v { new_p } else { verts[t[2]] };
             let new_n = (p1 - p0).cross(p2 - p0);
             let new_l = new_n.len();
-            if new_l < 1e-12 || (old_n.dot(new_n) / (old_l * new_l)) < 0.25 {
+            if new_l < 1e-12 || (old_n.dot(new_n) / (old_l * new_l)) < DECIMATE_MIN_COS {
                 bad = true;
                 break;
             }
