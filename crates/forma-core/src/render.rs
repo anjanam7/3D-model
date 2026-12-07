@@ -23,6 +23,116 @@ thread_local! {
     };
 }
 
+/// Precomputed triangle bounding box, 1/256-px top-left fixed-point edge steppers, and attribute gradients.
+struct TriSetup {
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
+    inv_area_s: f32,
+    e1_dx: f32,
+    e1_dy: f32,
+    e2_dx: f32,
+    e2_dy: f32,
+    w1_row: f32,
+    w2_row: f32,
+    e_dx: [i64; 3],
+    e_dy: [i64; 3],
+    w_row: [i64; 3],
+}
+
+impl TriSetup {
+    fn new(
+        p0: [f32; 3],
+        p1: [f32; 3],
+        p2: [f32; 3],
+        vp: (i32, i32, i32, i32),
+    ) -> Option<Self> {
+        let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+        let abs_area = area.abs();
+        if !abs_area.is_finite() || abs_area < 1e-4 {
+            return None;
+        }
+        let max_coord = p0[0].abs().max(p0[1].abs()).max(p1[0].abs()).max(p1[1].abs()).max(p2[0].abs()).max(p2[1].abs());
+        if !max_coord.is_finite() || max_coord > 4_000_000.0 {
+            return None;
+        }
+
+        let x0 = (p0[0].min(p1[0]).min(p2[0]).floor() as i32).max(vp.0);
+        let x1 = (p0[0].max(p1[0]).max(p2[0]).ceil() as i32).min(vp.2 - 1);
+        let y0 = (p0[1].min(p1[1]).min(p2[1]).floor() as i32).max(vp.1);
+        let y1 = (p0[1].max(p1[1]).max(p2[1]).ceil() as i32).min(vp.3 - 1);
+        if x0 < 0 || y0 < 0 || x0 > x1 || y0 > y1 {
+            return None;
+        }
+
+        // Scale to 1/256-px i64 (max_coord <= 4e6 keeps all differences < 2^31 so products fit i64).
+        let sx = |v: f32| -> i64 { (v as f64 * 256.0).round() as i64 };
+        let (x0s, y0s) = (sx(p0[0]), sx(p0[1]));
+        let (x1s, y1s) = (sx(p1[0]), sx(p1[1]));
+        let (x2s, y2s) = (sx(p2[0]), sx(p2[1]));
+        let area_sub = (x1s - x0s) * (y2s - y0s) - (x2s - x0s) * (y1s - y0s);
+        if area_sub == 0 {
+            return None;
+        }
+        let s_sub: i64 = if area_sub > 0 { 1 } else { -1 };
+
+        // Exact 1/256-px fixed-point edge functions with top-left fill rule so shared
+        // diagonal edges never double-blend (dark seam) or drop pixels (gaps).
+        let e_dx = [
+            (y1s - y2s) * s_sub * 256,
+            (y2s - y0s) * s_sub * 256,
+            (y0s - y1s) * s_sub * 256,
+        ];
+        let e_dy = [
+            (x2s - x1s) * s_sub * 256,
+            (x0s - x2s) * s_sub * 256,
+            (x1s - x0s) * s_sub * 256,
+        ];
+        let bias = |i: usize| -> i64 {
+            if e_dx[i] > 0 || (e_dx[i] == 0 && e_dy[i] > 0) { 0 } else { -1 }
+        };
+
+        let px0_sub = x0 as i64 * 256 + 128;
+        let py0_sub = y0 as i64 * 256 + 128;
+        let w_row = [
+            ((x1s - px0_sub) * (y2s - py0_sub) - (x2s - px0_sub) * (y1s - py0_sub)) * s_sub + bias(0),
+            ((x2s - px0_sub) * (y0s - py0_sub) - (x0s - px0_sub) * (y2s - py0_sub)) * s_sub + bias(1),
+            ((x0s - px0_sub) * (y1s - py0_sub) - (x1s - px0_sub) * (y0s - py0_sub)) * s_sub + bias(2),
+        ];
+
+        let sign = area.signum();
+        let px0 = x0 as f32 + 0.5;
+        let py0 = y0 as f32 + 0.5;
+        Some(Self {
+            x0,
+            x1,
+            y0,
+            y1,
+            inv_area_s: 1.0 / abs_area,
+            e1_dx: (p2[1] - p0[1]) * sign,
+            e1_dy: (p0[0] - p2[0]) * sign,
+            e2_dx: (p0[1] - p1[1]) * sign,
+            e2_dy: (p1[0] - p0[0]) * sign,
+            w1_row: ((p2[0] - px0) * (p0[1] - py0) - (p0[0] - px0) * (p2[1] - py0)) * sign,
+            w2_row: ((p0[0] - px0) * (p1[1] - py0) - (p1[0] - px0) * (p0[1] - py0)) * sign,
+            e_dx,
+            e_dy,
+            w_row,
+        })
+    }
+
+    #[inline]
+    fn attr_stepper(&self, v0: f32, v1: f32, v2: f32) -> (f32, f32, f32) {
+        let dv_dw1 = (v1 - v0) * self.inv_area_s;
+        let dv_dw2 = (v2 - v0) * self.inv_area_s;
+        let dv_dx = self.e1_dx * dv_dw1 + self.e2_dx * dv_dw2;
+        let dv_dy = self.e1_dy * dv_dw1 + self.e2_dy * dv_dw2;
+        let v_row = v0 + self.w1_row * dv_dw1 + self.w2_row * dv_dw2;
+        (v_row, dv_dx, dv_dy)
+    }
+}
+
 struct Framebuffer {
     w: usize,
     h: usize,
@@ -86,67 +196,25 @@ impl Framebuffer {
         color: [u8; 3],
         vp: (i32, i32, i32, i32), // (x0, y0, x1, y1)
     ) {
-        let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
-        let abs_area = area.abs();
-        if abs_area < 1e-4 {
+        let Some(mut tri) = TriSetup::new(p0, p1, p2, vp) else {
             return;
-        }
-
-        let min_x = p0[0].min(p1[0]).min(p2[0]).floor() as i32;
-        let max_x = p0[0].max(p1[0]).max(p2[0]).ceil() as i32;
-        let min_y = p0[1].min(p1[1]).min(p2[1]).floor() as i32;
-        let max_y = p0[1].max(p1[1]).max(p2[1]).ceil() as i32;
-
-        let x0 = min_x.max(vp.0);
-        let x1 = max_x.min(vp.2 - 1);
-        let y0 = min_y.max(vp.1);
-        let y1 = max_y.min(vp.3 - 1);
-        if x0 > x1 || y0 > y1 {
-            return;
-        }
-
-        let sign = area.signum();
-        let inv_area_s = 1.0 / abs_area;
-
-        // Precompute exact partial derivatives of w0, w1, w2 wrt px and py (Pineda half-space rasterizer)
-        // w0(px,py) = ((p1.x - px)*(p2.y - py) - (p2.x - px)*(p1.y - py)) * sign
-        //   dw0/dpx = (p1.y - p2.y) * sign,  dw0/dpy = (p2.x - p1.x) * sign
-        let e0_dx = (p1[1] - p2[1]) * sign;
-        let e0_dy = (p2[0] - p1[0]) * sign;
-        let e1_dx = (p2[1] - p0[1]) * sign;
-        let e1_dy = (p0[0] - p2[0]) * sign;
-        let e2_dx = (p0[1] - p1[1]) * sign;
-        let e2_dy = (p1[0] - p0[0]) * sign;
-
-        let z0_s = p0[2];
-        let dz_dw1 = (p1[2] - p0[2]) * inv_area_s;
-        let dz_dw2 = (p2[2] - p0[2]) * inv_area_s;
-        let dz_dx = e1_dx * dz_dw1 + e2_dx * dz_dw2;
-        let dz_dy = e1_dy * dz_dw1 + e2_dy * dz_dw2;
-
-        let px0 = x0 as f32 + 0.5;
-        let py0 = y0 as f32 + 0.5;
-        let mut w0_row = ((p1[0] - px0) * (p2[1] - py0) - (p2[0] - px0) * (p1[1] - py0)) * sign;
-        let mut w1_row = ((p2[0] - px0) * (p0[1] - py0) - (p0[0] - px0) * (p2[1] - py0)) * sign;
-        let mut w2_row = ((p0[0] - px0) * (p1[1] - py0) - (p1[0] - px0) * (p0[1] - py0)) * sign;
-        let mut z_row = z0_s + w1_row * dz_dw1 + w2_row * dz_dw2;
+        };
+        let (mut z_row, dz_dx, dz_dy) = tri.attr_stepper(p0[2], p1[2], p2[2]);
 
         let c0 = color[0];
         let c1 = color[1];
         let c2 = color[2];
-        let x0u = x0 as usize;
-        let x1u = x1 as usize;
-        for y in y0..=y1 {
+        let x0u = tri.x0 as usize;
+        let x1u = tri.x1 as usize;
+        for y in tri.y0..=tri.y1 {
             let row = y as usize * self.w;
             let z_slice = &mut self.zbuf[row + x0u..=row + x1u];
             let rgb_slice = &mut self.rgb[(row + x0u) * 3..(row + x1u + 1) * 3];
-            let mut w0 = w0_row;
-            let mut w1 = w1_row;
-            let mut w2 = w2_row;
+            let mut w = tri.w_row;
             let mut z = z_row;
             let mut entered = false;
             for (dx, zslot) in z_slice.iter_mut().enumerate() {
-                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                if (w[0] | w[1] | w[2]) >= 0 {
                     entered = true;
                     if z < *zslot {
                         *zslot = z;
@@ -159,14 +227,14 @@ impl Framebuffer {
                     // Triangle is convex: once we exit on this scanline we cannot re-enter!
                     break;
                 }
-                w0 += e0_dx;
-                w1 += e1_dx;
-                w2 += e2_dx;
+                w[0] += tri.e_dx[0];
+                w[1] += tri.e_dx[1];
+                w[2] += tri.e_dx[2];
                 z += dz_dx;
             }
-            w0_row += e0_dy;
-            w1_row += e1_dy;
-            w2_row += e2_dy;
+            tri.w_row[0] += tri.e_dy[0];
+            tri.w_row[1] += tri.e_dy[1];
+            tri.w_row[2] += tri.e_dy[2];
             z_row += dz_dy;
         }
     }
@@ -185,81 +253,28 @@ impl Framebuffer {
         c2: [f32; 3],
         vp: (i32, i32, i32, i32),
     ) {
-        let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
-        let abs_area = area.abs();
-        if abs_area < 1e-4 {
+        let Some(mut tri) = TriSetup::new(p0, p1, p2, vp) else {
             return;
-        }
+        };
+        let (mut z_row, dz_dx, dz_dy) = tri.attr_stepper(p0[2], p1[2], p2[2]);
+        let (mut r_row, dr_dx, dr_dy) = tri.attr_stepper(c0[0], c1[0], c2[0]);
+        let (mut g_row, dg_dx, dg_dy) = tri.attr_stepper(c0[1], c1[1], c2[1]);
+        let (mut b_row, db_dx, db_dy) = tri.attr_stepper(c0[2], c1[2], c2[2]);
 
-        let min_x = p0[0].min(p1[0]).min(p2[0]).floor() as i32;
-        let max_x = p0[0].max(p1[0]).max(p2[0]).ceil() as i32;
-        let min_y = p0[1].min(p1[1]).min(p2[1]).floor() as i32;
-        let max_y = p0[1].max(p1[1]).max(p2[1]).ceil() as i32;
-
-        let x0 = min_x.max(vp.0);
-        let x1 = max_x.min(vp.2 - 1);
-        let y0 = min_y.max(vp.1);
-        let y1 = max_y.min(vp.3 - 1);
-        if x0 > x1 || y0 > y1 {
-            return;
-        }
-
-        let sign = area.signum();
-        let inv_area_s = 1.0 / abs_area;
-
-        let e0_dx = (p1[1] - p2[1]) * sign;
-        let e0_dy = (p2[0] - p1[0]) * sign;
-        let e1_dx = (p2[1] - p0[1]) * sign;
-        let e1_dy = (p0[0] - p2[0]) * sign;
-        let e2_dx = (p0[1] - p1[1]) * sign;
-        let e2_dy = (p1[0] - p0[0]) * sign;
-
-        let dz_dw1 = (p1[2] - p0[2]) * inv_area_s;
-        let dz_dw2 = (p2[2] - p0[2]) * inv_area_s;
-        let dz_dx = e1_dx * dz_dw1 + e2_dx * dz_dw2;
-        let dz_dy = e1_dy * dz_dw1 + e2_dy * dz_dw2;
-
-        let dr_dw1 = (c1[0] - c0[0]) * inv_area_s;
-        let dr_dw2 = (c2[0] - c0[0]) * inv_area_s;
-        let dr_dx = e1_dx * dr_dw1 + e2_dx * dr_dw2;
-        let dr_dy = e1_dy * dr_dw1 + e2_dy * dr_dw2;
-
-        let dg_dw1 = (c1[1] - c0[1]) * inv_area_s;
-        let dg_dw2 = (c2[1] - c0[1]) * inv_area_s;
-        let dg_dx = e1_dx * dg_dw1 + e2_dx * dg_dw2;
-        let dg_dy = e1_dy * dg_dw1 + e2_dy * dg_dw2;
-
-        let db_dw1 = (c1[2] - c0[2]) * inv_area_s;
-        let db_dw2 = (c2[2] - c0[2]) * inv_area_s;
-        let db_dx = e1_dx * db_dw1 + e2_dx * db_dw2;
-        let db_dy = e1_dy * db_dw1 + e2_dy * db_dw2;
-
-        let px0 = x0 as f32 + 0.5;
-        let py0 = y0 as f32 + 0.5;
-        let mut w0_row = ((p1[0] - px0) * (p2[1] - py0) - (p2[0] - px0) * (p1[1] - py0)) * sign;
-        let mut w1_row = ((p2[0] - px0) * (p0[1] - py0) - (p0[0] - px0) * (p2[1] - py0)) * sign;
-        let mut w2_row = ((p0[0] - px0) * (p1[1] - py0) - (p1[0] - px0) * (p0[1] - py0)) * sign;
-        let mut z_row = p0[2] + w1_row * dz_dw1 + w2_row * dz_dw2;
-        let mut r_row = c0[0] + w1_row * dr_dw1 + w2_row * dr_dw2;
-        let mut g_row = c0[1] + w1_row * dg_dw1 + w2_row * dg_dw2;
-        let mut b_row = c0[2] + w1_row * db_dw1 + w2_row * db_dw2;
-
-        let x0u = x0 as usize;
-        let x1u = x1 as usize;
-        for y in y0..=y1 {
+        let x0u = tri.x0 as usize;
+        let x1u = tri.x1 as usize;
+        for y in tri.y0..=tri.y1 {
             let row = y as usize * self.w;
             let z_slice = &mut self.zbuf[row + x0u..=row + x1u];
             let rgb_slice = &mut self.rgb[(row + x0u) * 3..(row + x1u + 1) * 3];
-            let mut w0 = w0_row;
-            let mut w1 = w1_row;
-            let mut w2 = w2_row;
+            let mut w = tri.w_row;
             let mut z = z_row;
             let mut r = r_row;
             let mut g = g_row;
             let mut b = b_row;
             let mut entered = false;
             for (dx, zslot) in z_slice.iter_mut().enumerate() {
-                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                if (w[0] | w[1] | w[2]) >= 0 {
                     entered = true;
                     if z < *zslot {
                         *zslot = z;
@@ -271,17 +286,17 @@ impl Framebuffer {
                 } else if entered {
                     break;
                 }
-                w0 += e0_dx;
-                w1 += e1_dx;
-                w2 += e2_dx;
+                w[0] += tri.e_dx[0];
+                w[1] += tri.e_dx[1];
+                w[2] += tri.e_dx[2];
                 z += dz_dx;
                 r += dr_dx;
                 g += dg_dx;
                 b += db_dx;
             }
-            w0_row += e0_dy;
-            w1_row += e1_dy;
-            w2_row += e2_dy;
+            tri.w_row[0] += tri.e_dy[0];
+            tri.w_row[1] += tri.e_dy[1];
+            tri.w_row[2] += tri.e_dy[2];
             z_row += dz_dy;
             r_row += dr_dy;
             g_row += dg_dy;
@@ -310,81 +325,28 @@ impl Framebuffer {
             return;
         }
         let inv_a = 1.0 - a;
-        let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
-        let abs_area = area.abs();
-        if abs_area < 1e-4 {
+        let Some(mut tri) = TriSetup::new(p0, p1, p2, vp) else {
             return;
-        }
+        };
+        let (mut z_row, dz_dx, dz_dy) = tri.attr_stepper(p0[2], p1[2], p2[2]);
+        let (mut r_row, dr_dx, dr_dy) = tri.attr_stepper(c0[0], c1[0], c2[0]);
+        let (mut g_row, dg_dx, dg_dy) = tri.attr_stepper(c0[1], c1[1], c2[1]);
+        let (mut b_row, db_dx, db_dy) = tri.attr_stepper(c0[2], c1[2], c2[2]);
 
-        let min_x = p0[0].min(p1[0]).min(p2[0]).floor() as i32;
-        let max_x = p0[0].max(p1[0]).max(p2[0]).ceil() as i32;
-        let min_y = p0[1].min(p1[1]).min(p2[1]).floor() as i32;
-        let max_y = p0[1].max(p1[1]).max(p2[1]).ceil() as i32;
-
-        let x0 = min_x.max(vp.0);
-        let x1 = max_x.min(vp.2 - 1);
-        let y0 = min_y.max(vp.1);
-        let y1 = max_y.min(vp.3 - 1);
-        if x0 > x1 || y0 > y1 {
-            return;
-        }
-
-        let sign = area.signum();
-        let inv_area_s = 1.0 / abs_area;
-
-        let e0_dx = (p1[1] - p2[1]) * sign;
-        let e0_dy = (p2[0] - p1[0]) * sign;
-        let e1_dx = (p2[1] - p0[1]) * sign;
-        let e1_dy = (p0[0] - p2[0]) * sign;
-        let e2_dx = (p0[1] - p1[1]) * sign;
-        let e2_dy = (p1[0] - p0[0]) * sign;
-
-        let dz_dw1 = (p1[2] - p0[2]) * inv_area_s;
-        let dz_dw2 = (p2[2] - p0[2]) * inv_area_s;
-        let dz_dx = e1_dx * dz_dw1 + e2_dx * dz_dw2;
-        let dz_dy = e1_dy * dz_dw1 + e2_dy * dz_dw2;
-
-        let dr_dw1 = (c1[0] - c0[0]) * inv_area_s;
-        let dr_dw2 = (c2[0] - c0[0]) * inv_area_s;
-        let dr_dx = e1_dx * dr_dw1 + e2_dx * dr_dw2;
-        let dr_dy = e1_dy * dr_dw1 + e2_dy * dr_dw2;
-
-        let dg_dw1 = (c1[1] - c0[1]) * inv_area_s;
-        let dg_dw2 = (c2[1] - c0[1]) * inv_area_s;
-        let dg_dx = e1_dx * dg_dw1 + e2_dx * dg_dw2;
-        let dg_dy = e1_dy * dg_dw1 + e2_dy * dg_dw2;
-
-        let db_dw1 = (c1[2] - c0[2]) * inv_area_s;
-        let db_dw2 = (c2[2] - c0[2]) * inv_area_s;
-        let db_dx = e1_dx * db_dw1 + e2_dx * db_dw2;
-        let db_dy = e1_dy * db_dw1 + e2_dy * db_dw2;
-
-        let px0 = x0 as f32 + 0.5;
-        let py0 = y0 as f32 + 0.5;
-        let mut w0_row = ((p1[0] - px0) * (p2[1] - py0) - (p2[0] - px0) * (p1[1] - py0)) * sign;
-        let mut w1_row = ((p2[0] - px0) * (p0[1] - py0) - (p0[0] - px0) * (p2[1] - py0)) * sign;
-        let mut w2_row = ((p0[0] - px0) * (p1[1] - py0) - (p1[0] - px0) * (p0[1] - py0)) * sign;
-        let mut z_row = p0[2] + w1_row * dz_dw1 + w2_row * dz_dw2;
-        let mut r_row = c0[0] + w1_row * dr_dw1 + w2_row * dr_dw2;
-        let mut g_row = c0[1] + w1_row * dg_dw1 + w2_row * dg_dw2;
-        let mut b_row = c0[2] + w1_row * db_dw1 + w2_row * db_dw2;
-
-        let x0u = x0 as usize;
-        let x1u = x1 as usize;
-        for y in y0..=y1 {
+        let x0u = tri.x0 as usize;
+        let x1u = tri.x1 as usize;
+        for y in tri.y0..=tri.y1 {
             let row = y as usize * self.w;
             let z_slice = &self.zbuf[row + x0u..=row + x1u];
             let rgb_slice = &mut self.rgb[(row + x0u) * 3..(row + x1u + 1) * 3];
-            let mut w0 = w0_row;
-            let mut w1 = w1_row;
-            let mut w2 = w2_row;
+            let mut w = tri.w_row;
             let mut z = z_row;
             let mut r = r_row;
             let mut g = g_row;
             let mut b = b_row;
             let mut entered = false;
             for (dx, &zslot) in z_slice.iter().enumerate() {
-                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                if (w[0] | w[1] | w[2]) >= 0 {
                     entered = true;
                     if z < zslot {
                         let ci = dx * 3;
@@ -398,17 +360,17 @@ impl Framebuffer {
                 } else if entered {
                     break;
                 }
-                w0 += e0_dx;
-                w1 += e1_dx;
-                w2 += e2_dx;
+                w[0] += tri.e_dx[0];
+                w[1] += tri.e_dx[1];
+                w[2] += tri.e_dx[2];
                 z += dz_dx;
                 r += dr_dx;
                 g += dg_dx;
                 b += db_dx;
             }
-            w0_row += e0_dy;
-            w1_row += e1_dy;
-            w2_row += e2_dy;
+            tri.w_row[0] += tri.e_dy[0];
+            tri.w_row[1] += tri.e_dy[1];
+            tri.w_row[2] += tri.e_dy[2];
             z_row += dz_dy;
             r_row += dr_dy;
             g_row += dg_dy;
@@ -1556,6 +1518,93 @@ mod camera_tests {
                 }
             }
             assert!(count[1] > 100 && count[0] > 4 * count[1], "{count:?}");
+        });
+    }
+
+    #[test]
+    fn translucent_front_face_has_no_diagonal_seam_or_gaps() {
+        let mut mesh = make_box(4.0, 0.4, 4.0, 0);
+        mesh.assign_material(
+            crate::mesh::Material {
+                name: "red".into(),
+                color: [1.0, 0.05, 0.05, 0.5],
+                ..Default::default()
+            },
+            None,
+        );
+        render_view_png_bytes(&mesh, 522, "front").unwrap();
+        RENDER_POOL.with(|pool| {
+            let fb = pool.borrow();
+            let mut r_vals = Vec::new();
+            for y in 140..(fb.h - 140) {
+                for x in 140..(fb.w - 140) {
+                    let i = (y * fb.w + x) * 3;
+                    let (r, g, b) = (fb.rgb[i], fb.rgb[i + 1], fb.rgb[i + 2]);
+                    assert!(r > g + 20 && r > b + 20, "gap at ({x},{y}): rgb=({r},{g},{b})");
+                    r_vals.push(r);
+                }
+            }
+            let min_r = *r_vals.iter().min().unwrap();
+            let max_r = *r_vals.iter().max().unwrap();
+            assert!(
+                max_r - min_r <= 4,
+                "translucent face brightness should be uniform without diagonal double-blend seam: min_r={min_r}, max_r={max_r}"
+            );
+        });
+    }
+
+    #[test]
+    fn opaque_diagonal_edges_have_no_pixel_dropouts() {
+        let plate = make_box(2.0, 2.0, 1.0, 0);
+        let bore = crate::primitives::make_cylinder(0.4, 2.0, 8, 1);
+        let mesh = crate::boolean::boolean_op(&plate, &bore, crate::boolean::BoolOp::Difference, None, 2)
+            .unwrap();
+        render_quad_png_bytes(&mesh, 520).unwrap();
+        RENDER_POOL.with(|pool| {
+            let fb = pool.borrow();
+            // Check bottom-left Top (T) quadrant in O(W*H) time.
+            let qx0 = 0usize;
+            let qx1 = fb.w / 2;
+            let qy0 = fb.h / 2 + 18;
+            let qy1 = fb.h;
+            let mut row_has_mesh = vec![false; qy1 - qy0];
+            let mut col_has_mesh = vec![false; qx1 - qx0];
+            for (dy, rhit) in row_has_mesh.iter_mut().enumerate() {
+                let row = (qy0 + dy) * fb.w + qx0;
+                for (dx, chit) in col_has_mesh.iter_mut().enumerate() {
+                    if fb.zbuf[row + dx] < 2.0 {
+                        *rhit = true;
+                        *chit = true;
+                    }
+                }
+            }
+            let cx_mid = (qx0 + qx1) as f32 * 0.5;
+            let cy_mid = (qy0 + qy1) as f32 * 0.5;
+            let bore_r_sq = (0.28 * (qx1 - qx0) as f32).powi(2);
+            let mut holes = Vec::new();
+            for (dy, &rhit) in row_has_mesh.iter().enumerate().take(qy1 - qy0 - 1).skip(1) {
+                if !rhit {
+                    continue;
+                }
+                let y = qy0 + dy;
+                for (dx, &chit) in col_has_mesh.iter().enumerate().take(qx1 - qx0 - 1).skip(1) {
+                    let x = qx0 + dx;
+                    if !chit || fb.zbuf[y * fb.w + x] < 2.0 {
+                        continue;
+                    }
+                    let dx = x as f32 - cx_mid;
+                    let dy = y as f32 - cy_mid;
+                    if dx * dx + dy * dy <= bore_r_sq {
+                        continue;
+                    }
+                    let lr = fb.zbuf[y * fb.w + x - 1] < 2.0 && fb.zbuf[y * fb.w + x + 1] < 2.0;
+                    let ud = fb.zbuf[(y - 1) * fb.w + x] < 2.0 && fb.zbuf[(y + 1) * fb.w + x] < 2.0;
+                    if lr || ud {
+                        holes.push((x, y));
+                    }
+                }
+            }
+            assert!(holes.is_empty(), "unexpected pixel dropout gaps on solid top cap: {holes:?}");
         });
     }
 }
