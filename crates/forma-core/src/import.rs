@@ -458,13 +458,14 @@ fn read_glb_geometry(
 
     // Build node world transforms -> (mesh_idx, world_matrix) starting from active scene roots
     let mut mesh_instances = Vec::new();
+    let active_scene_idx = gltf.get("scene").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let active_scene = gltf
+        .get("scenes")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.get(active_scene_idx).or_else(|| arr.first()));
     if let Some(nodes) = gltf.get("nodes").and_then(|v| v.as_array()) {
         let mut stack: Vec<(usize, [[f64; 4]; 4], usize)> = Vec::new();
-        let active_scene_idx = gltf.get("scene").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        if let Some(root_nodes) = gltf
-            .get("scenes")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.get(active_scene_idx).or_else(|| arr.first()))
+        if let Some(root_nodes) = active_scene
             .and_then(|sc| sc.get("nodes"))
             .and_then(|v| v.as_array())
         {
@@ -476,7 +477,7 @@ fn read_glb_geometry(
                 }
             }
         }
-        if stack.is_empty() {
+        if active_scene.is_none() {
             let mut has_parent = vec![false; nodes.len()];
             for n in nodes {
                 if let Some(ch) = n.get("children").and_then(|v| v.as_array()) {
@@ -540,6 +541,9 @@ fn read_glb_geometry(
         }
     }
     if mesh_instances.is_empty() {
+        if active_scene.is_some() {
+            return Err("selected GLB scene contains no triangle meshes".into());
+        }
         for (i, mesh) in meshes_arr.iter().enumerate() {
             mesh_instances.push((i, mat4_identity(), mesh.get("name").and_then(Value::as_str)));
         }
@@ -630,6 +634,8 @@ fn read_glb_geometry(
                     }
                     let mval = mats_arr?.get(mi)?;
                     let pbr = mval.get("pbrMetallicRoughness");
+                    // glTF 2.0: alpha is ignored unless alphaMode is BLEND or MASK (default OPAQUE).
+                    let uses_alpha = matches!(mval.get("alphaMode").and_then(|v| v.as_str()), Some("BLEND" | "MASK"));
                     let col = pbr
                         .and_then(|p| p.get("baseColorFactor"))
                         .and_then(|v| v.as_array())
@@ -639,12 +645,12 @@ fn read_glb_geometry(
                                 a[0].as_f64().unwrap_or(0.7) as f32,
                                 a[1].as_f64().unwrap_or(0.7) as f32,
                                 a[2].as_f64().unwrap_or(0.7) as f32,
-                                a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+                                a.get(3).and_then(|x| x.as_f64()).filter(|_| uses_alpha).unwrap_or(1.0) as f32,
                             ])
                         })
-                        .unwrap_or([0.72, 0.75, 0.80, 1.0]);
-                    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+                        .unwrap_or([1.0; 4]);
+                    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                     let emissive = mval
                         .get("emissiveFactor")
                         .and_then(|v| v.as_array())
@@ -676,6 +682,10 @@ fn read_glb_geometry(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
+                    // Slot 0 stays the default material so primitives without one keep it (#187).
+                    if out.materials.is_empty() {
+                        out.materials.push(Material::default());
+                    }
                     let slot = out.materials.len() as u16;
                     out.materials.push(Material {
                         name,
@@ -765,6 +775,7 @@ fn read_glb_geometry(
                     unique = format!("{base}_{suffix}");
                     suffix += 1;
                 }
+                drop_unused_default_slot(&mut out);
                 ensure_outward_winding_if_closed(&mut out);
                 parts.push((unique, std::mem::take(&mut out)));
             } else {
@@ -775,6 +786,7 @@ fn read_glb_geometry(
         }
     }
     if !separate_parts && !out.faces.is_empty() {
+        drop_unused_default_slot(&mut out);
         ensure_outward_winding_if_closed(&mut out);
         parts.push((String::new(), out));
     }
@@ -785,6 +797,16 @@ fn read_glb_geometry(
 }
 
 /// Load the active scene as named CAD parts from a binary glTF file.
+/// Drop the reserved default material slot (#187) when every face has a real material.
+fn drop_unused_default_slot(out: &mut PolyMesh) {
+    if !out.materials.is_empty() && out.faces.iter().all(|f| f.mat_id != 0) {
+        out.materials.remove(0);
+        for f in &mut out.faces {
+            f.mat_id -= 1;
+        }
+    }
+}
+
 pub fn read_glb_parts_file(path: &Path, yup: Option<bool>) -> Result<Vec<(String, PolyMesh)>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
