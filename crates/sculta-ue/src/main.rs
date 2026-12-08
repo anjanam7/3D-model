@@ -290,7 +290,7 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     ea.cfg.asset_name = ea.name.clone().unwrap_or_else(|| {
         path.file_stem()
             .and_then(|name| name.to_str())
-            .unwrap_or("FormaAsset")
+            .unwrap_or_default()
             .to_owned()
     });
     let asset = compile_scene(&scene, &ea.cfg)?;

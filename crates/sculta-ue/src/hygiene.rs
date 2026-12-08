@@ -156,7 +156,7 @@ pub fn normalize_asset_name(raw: &str, name_prefix: Option<&str>, prefix_sm: boo
         .collect();
     let trimmed = clean.trim_matches('_');
     let base = if trimmed.is_empty() {
-        "FormaAsset"
+        "ScultaAsset"
     } else {
         trimmed
     };

@@ -384,7 +384,8 @@ fn compile_mesh_with_parts(
         lod_ratios.clear();
     }
 
-    let uv0_packed = cfg.uv_mode != UvMode::BoxProj;
+    let box_uv_scale = (cfg.uv_mode == UvMode::BoxProj)
+        .then(|| scale * f64::from(cfg.uv_units_per_meter.max(1e-4)));
     let mut next_lod_level = 1u8;
     let mut prev_lod_tris = lod0_tri_count;
     for &ratio in &lod_ratios {
@@ -419,7 +420,7 @@ fn compile_mesh_with_parts(
             dec_uv1_faces.as_deref(),
             &lod0_tris,
             scale,
-            uv0_packed,
+            box_uv_scale,
         );
         if dec_corners.is_empty() {
             continue;
@@ -1642,9 +1643,10 @@ fn build_tri_soup_projected(
     uv1_faces: Option<&[Vec<[f32; 2]>]>,
     lod0_tris: &[Lod0Tri],
     scale: f64,
-    uv0_packed: bool,
+    box_uv_scale: Option<f64>,
 ) -> Vec<TriCorner> {
     let mut corners = Vec::with_capacity(mesh.faces.len() * 6);
+    let uv0_packed = box_uv_scale.is_none();
     for (fi, f) in mesh.faces.iter().enumerate() {
         let face_n = zup_to_yup_dir(mesh.face_normal(fi));
         let uv1_f = uv1_faces.and_then(|fs| fs.get(fi));
@@ -1674,6 +1676,7 @@ fn build_tri_soup_projected(
                 (p0[2] + p1[2] + p2[2]) / 3.0,
             ];
             let seed_ti = pick_target_seed(centroid, face_n, f.mat_id, lod0_tris);
+            let first_corner = corners.len();
 
             for (ci, pos) in [(c0, p0), (c1, p1), (c2, p2)] {
                 let n = normals
@@ -1696,6 +1699,20 @@ fn build_tri_soup_projected(
                     uv0,
                     uv1,
                 });
+            }
+            if let Some(uv_scale) = box_uv_scale {
+                let tri = &mut corners[first_corner..];
+                let a = tri[0].uv0.map(f64::from);
+                let b = tri[1].uv0.map(f64::from);
+                let c = tri[2].uv0.map(f64::from);
+                // Decimation can place corners beyond an island's edge, where
+                // closest-point transfer clamps them to the same UV line.
+                if uv_orient2d(a, b, c).abs() <= 1e-12 {
+                    let face_uvs = box_project_face(mesh, fi, uv_scale);
+                    for (corner, ci) in tri.iter_mut().zip([c0, c1, c2]) {
+                        corner.uv0 = face_uvs[ci];
+                    }
+                }
             }
         }
     }

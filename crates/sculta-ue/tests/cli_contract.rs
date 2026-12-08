@@ -99,6 +99,34 @@ fn both_formats_and_split_lods_share_deterministic_manifest() {
 }
 
 #[test]
+fn collapsed_box_uv_projection_is_rebuilt_in_lowest_lod() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.0.join("ring.sculta"),
+        "units(\"cm\")\nring = torus(54,16) | smooth(angle=45)",
+    )
+    .unwrap();
+    let output = fixture.run(&[
+        "export",
+        "ring.sculta",
+        "--out",
+        "ring.glb",
+        "--usd",
+        "ring.usda",
+        "--split-lods",
+        "--strict",
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(manifest["parts"][0]["lods"].as_array().unwrap().len(), 4);
+}
+
+#[test]
 fn error_in_a_later_output_keeps_existing_files_and_returns_json() {
     let fixture = Fixture::new();
     fixture.input();
