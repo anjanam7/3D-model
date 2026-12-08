@@ -73,11 +73,62 @@ pub struct BakedMaps {
     pub uv_coverage_ratio: f32,
 }
 
+/// Combined multi-mesh triangle BVH occluder used to bake cross-part Ambient Occlusion
+/// and contact-joint cavity shadows across an entire multi-part scene.
+pub struct SceneOccluder {
+    bvh: TriBvh,
+    scene_diag: f32,
+}
+
+impl SceneOccluder {
+    /// Build a single combined triangle BVH over all meshes in a scene.
+    pub fn from_meshes<'a>(meshes: impl IntoIterator<Item = &'a PolyMesh>) -> Self {
+        let mut collected = Vec::new();
+        let mut min_v = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut max_v = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for m in meshes {
+            if m.faces.is_empty() || m.verts.is_empty() {
+                continue;
+            }
+            let bb = m.aabb();
+            min_v = min_v.min(bb.min);
+            max_v = max_v.max(bb.max);
+            collected.push(m);
+        }
+        let scene_diag = if collected.is_empty() {
+            0.0
+        } else {
+            let ext = max_v - min_v;
+            (ext.x * ext.x + ext.y * ext.y + ext.z * ext.z).sqrt() as f32
+        };
+        Self {
+            bvh: TriBvh::build_many(collected),
+            scene_diag,
+        }
+    }
+
+    /// Returns `true` when the occluder contains no triangles.
+    pub fn is_empty(&self) -> bool {
+        self.bvh.nodes.is_empty()
+    }
+}
+
 /// Bake all geometry maps for `mesh` using its seam-split `render_mesh`.
 pub fn bake_geometry_maps(
     mesh: &PolyMesh,
     render_mesh: &RenderMesh,
     opts: &BakeOptions,
+) -> BakedMaps {
+    bake_geometry_maps_with_occluder(mesh, render_mesh, opts, None)
+}
+
+/// Bake all geometry maps for `mesh`, optionally raytracing Ambient Occlusion and contact-joint
+/// cavity against a shared multi-part [`SceneOccluder`].
+pub fn bake_geometry_maps_with_occluder(
+    mesh: &PolyMesh,
+    render_mesh: &RenderMesh,
+    opts: &BakeOptions,
+    scene_occluder: Option<&SceneOccluder>,
 ) -> BakedMaps {
     let w = opts.resolution.clamp(64, 2048);
     let h = w;
@@ -181,14 +232,22 @@ pub fn bake_geometry_maps(
     let convex_bvh = EdgeBvh::build(convex_edges);
     let concave_bvh = EdgeBvh::build(concave_edges);
 
-    // 3. Build triangle BVH for hemisphere Ambient Occlusion raycasting
-    let tri_bvh = if opts.ao_samples > 0 {
+    // 3. Build or reuse triangle BVH for hemisphere Ambient Occlusion & contact-joint raycasting
+    let local_bvh = if opts.ao_samples > 0 && scene_occluder.is_none() {
         Some(TriBvh::build(mesh))
     } else {
         None
     };
-    let ao_radius = (diag * opts.ao_radius_frac) as f64;
-    let ao_bias = (diag * 1.5e-3) as f64;
+    let tri_bvh = if opts.ao_samples > 0 {
+        scene_occluder.map(|o| &o.bvh).or(local_bvh.as_ref())
+    } else {
+        None
+    };
+    let scene_diag = scene_occluder.map(|o| o.scene_diag).unwrap_or(diag);
+    let ao_radius = (diag * opts.ao_radius_frac)
+        .max(scene_diag * opts.ao_radius_frac * 0.45) as f64;
+    let ao_bias = (diag * 1.5e-3).max(scene_diag * 5e-4) as f64;
+    let contact_radius = (edge_radius * 2.5) as f64;
     let hemi_dirs = fibonacci_hemisphere_dirs(opts.ao_samples as usize);
 
     let mut covered_count = 0usize;
@@ -210,8 +269,8 @@ pub fn bake_geometry_maps(
             cavity[idx] = (t * t * (3.0 - 2.0 * t) * strength).clamp(0.0, 1.0);
         }
 
-        // Hemisphere raytraced AO
-        if let Some(ref bvh) = tri_bvh {
+        // Hemisphere raytraced AO (supports both self-occlusion and multi-part scene contact shadows)
+        if let Some(bvh) = tri_bvh {
             let origin = Vec3::new(
                 p[0] as f64 + n[0] as f64 * ao_bias,
                 p[1] as f64 + n[1] as f64 * ao_bias,
@@ -235,6 +294,7 @@ pub fn bake_geometry_maps(
             let (sin_r, cos_r) = rot.sin_cos();
 
             let mut occluded = 0.0f32;
+            let mut close_occluded = 0.0f32;
             for &[lx, ly, lz] in &hemi_dirs {
                 let rx = lx * cos_r - ly * sin_r;
                 let ry = lx * sin_r + ly * cos_r;
@@ -243,10 +303,21 @@ pub fn bake_geometry_maps(
                     // Distance-weighted occlusion: close crevices darken much more than distant surfaces
                     let falloff = (1.0 - (hit_t / ao_radius) as f32).clamp(0.0, 1.0);
                     occluded += 0.35 + 0.65 * falloff;
+                    if hit_t < contact_radius {
+                        let c_falloff = (1.0 - (hit_t / contact_radius) as f32).clamp(0.0, 1.0);
+                        close_occluded += 0.45 + 0.55 * c_falloff;
+                    }
                 }
             }
-            let raw_ao = 1.0 - (occluded / (hemi_dirs.len().max(1) as f32));
-            // Combine raytraced AO with concave geometric cavity for crisp inner folds
+            let inv_n = 1.0 / (hemi_dirs.len().max(1) as f32);
+            let raw_ao = 1.0 - (occluded * inv_n);
+            let close_frac = close_occluded * inv_n;
+            if close_frac > 0.12 {
+                let ct = ((close_frac - 0.12) / (0.65 - 0.12)).clamp(0.0, 1.0);
+                let contact_cav = ct * ct * (3.0 - 2.0 * ct);
+                cavity[idx] = cavity[idx].max(contact_cav);
+            }
+            // Combine raytraced AO with geometric & contact cavity for crisp inner folds
             ao[idx] = (raw_ao * (1.0 - 0.32 * cavity[idx])).clamp(0.05, 1.0);
         }
     }
@@ -617,28 +688,35 @@ struct TriBvh {
 
 impl TriBvh {
     fn build(mesh: &PolyMesh) -> Self {
-        let mut tris = Vec::with_capacity(mesh.faces.len() * 2);
-        for fi in 0..mesh.faces.len() {
-            for [ia, ib, ic] in mesh.triangulate_face(fi) {
-                let v0 = mesh.verts[ia];
-                let v1 = mesh.verts[ib];
-                let v2 = mesh.verts[ic];
-                let e1 = v1 - v0;
-                let e2 = v2 - v0;
-                if e1.cross(e2).len() < 1e-12 {
-                    continue;
+        Self::build_many(std::iter::once(mesh))
+    }
+
+    fn build_many<'a>(meshes: impl IntoIterator<Item = &'a PolyMesh>) -> Self {
+        let mut tris = Vec::new();
+        for mesh in meshes {
+            tris.reserve(mesh.faces.len() * 2);
+            for fi in 0..mesh.faces.len() {
+                for [ia, ib, ic] in mesh.triangulate_face(fi) {
+                    let v0 = mesh.verts[ia];
+                    let v1 = mesh.verts[ib];
+                    let v2 = mesh.verts[ic];
+                    let e1 = v1 - v0;
+                    let e2 = v2 - v0;
+                    if e1.cross(e2).len() < 1e-12 {
+                        continue;
+                    }
+                    let aabb = Aabb {
+                        min: v0.min(v1).min(v2),
+                        max: v0.max(v1).max(v2),
+                    };
+                    tris.push(Tri {
+                        v0,
+                        e1,
+                        e2,
+                        aabb,
+                        centroid: (v0 + v1 + v2) * (1.0 / 3.0),
+                    });
                 }
-                let aabb = Aabb {
-                    min: v0.min(v1).min(v2),
-                    max: v0.max(v1).max(v2),
-                };
-                tris.push(Tri {
-                    v0,
-                    e1,
-                    e2,
-                    aabb,
-                    centroid: (v0 + v1 + v2) * (1.0 / 3.0),
-                });
             }
         }
         if tris.is_empty() {

@@ -12,7 +12,7 @@ pub mod png;
 pub mod preview;
 pub mod tangent;
 
-pub use baker::{bake_geometry_maps, BakeOptions, BakedMaps};
+pub use baker::{bake_geometry_maps, bake_geometry_maps_with_occluder, BakeOptions, BakedMaps, SceneOccluder};
 pub use dsl::{extract_sculta_tex_directives, CompiledShader, ShaderParseError, ShaderProgram};
 pub use export_glb::{export_textured_glb_bytes, write_textured_glb, TexturedPart};
 pub use materials::{
@@ -234,6 +234,16 @@ pub fn bake_mesh_pbr(
     spec: &PbrMaterialSpec,
     bake_opts: &BakeOptions,
 ) -> Result<(TexturedPart, BakedMaps, BakedPartSummary)> {
+    bake_mesh_pbr_inner(name, mesh, spec, bake_opts, None)
+}
+
+fn bake_mesh_pbr_inner(
+    name: &str,
+    mesh: &PolyMesh,
+    spec: &PbrMaterialSpec,
+    bake_opts: &BakeOptions,
+    occluder: Option<&SceneOccluder>,
+) -> Result<(TexturedPart, BakedMaps, BakedPartSummary)> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err(TexError::InvalidGeometry(format!(
             "part '{name}' has no geometry"
@@ -252,7 +262,7 @@ pub fn bake_mesh_pbr(
     };
 
     let render_mesh = build_render_mesh(&work, bake_opts.smooth_angle_deg);
-    let baked = bake_geometry_maps(&work, &render_mesh, bake_opts);
+    let baked = bake_geometry_maps_with_occluder(&work, &render_mesh, bake_opts, occluder);
     let textures = generate_pbr_textures(&baked, spec);
     let summary = BakedPartSummary {
         part: name.to_string(),
@@ -280,6 +290,18 @@ pub fn bake_mesh_with_shader(
     seed: u32,
     bake_opts: &BakeOptions,
 ) -> Result<(TexturedPart, BakedMaps, BakedPartSummary)> {
+    bake_mesh_with_shader_inner(name, mesh, shader, normal_strength, seed, bake_opts, None)
+}
+
+fn bake_mesh_with_shader_inner(
+    name: &str,
+    mesh: &PolyMesh,
+    shader: &CompiledShader,
+    normal_strength: f32,
+    seed: u32,
+    bake_opts: &BakeOptions,
+    occluder: Option<&SceneOccluder>,
+) -> Result<(TexturedPart, BakedMaps, BakedPartSummary)> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err(TexError::InvalidGeometry(format!(
             "part '{name}' has no geometry"
@@ -298,7 +320,7 @@ pub fn bake_mesh_with_shader(
     };
 
     let render_mesh = build_render_mesh(&work, bake_opts.smooth_angle_deg);
-    let baked = bake_geometry_maps(&work, &render_mesh, bake_opts);
+    let baked = bake_geometry_maps_with_occluder(&work, &render_mesh, bake_opts, occluder);
     let textures = generate_pbr_from_shader(&baked, shader, normal_strength, seed);
     let summary = BakedPartSummary {
         part: name.to_string(),
@@ -359,6 +381,19 @@ pub fn bake_scene_with_shaders(
     let mut summaries = Vec::with_capacity(loaded.parts.len());
     let embedded = loaded.embedded_shaders.as_ref();
 
+    // Build one combined scene BVH for multi-part scenes so adjacent/touching parts cast
+    // realistic cross-part ambient occlusion and contact-joint cavity shadows onto each other.
+    let scene_occluder = if bake_opts.ao_samples > 0 && loaded.parts.len() > 1 {
+        let occ = SceneOccluder::from_meshes(loaded.parts.iter().map(|(_, m)| m));
+        if occ.is_empty() {
+            None
+        } else {
+            Some(occ)
+        }
+    } else {
+        None
+    };
+
     for (name, mesh) in &loaded.parts {
         // Priority:
         // 1. Explicit named shader in `--shader`
@@ -382,7 +417,15 @@ pub fn bake_scene_with_shaders(
         };
 
         let (tp, bm, sum) = if let Some(shader) = chosen_shader {
-            bake_mesh_with_shader(name, mesh, shader, normal_strength, seed, bake_opts)?
+            bake_mesh_with_shader_inner(
+                name,
+                mesh,
+                shader,
+                normal_strength,
+                seed,
+                bake_opts,
+                scene_occluder.as_ref(),
+            )?
         } else {
             let resolved_spec = if let Some(ov) = part_overrides.get(name) {
                 ov.clone()
@@ -391,7 +434,7 @@ pub fn bake_scene_with_shaders(
             } else {
                 infer_part_spec(name, mesh, normal_strength, seed)
             };
-            bake_mesh_pbr(name, mesh, &resolved_spec, bake_opts)?
+            bake_mesh_pbr_inner(name, mesh, &resolved_spec, bake_opts, scene_occluder.as_ref())?
         };
         textured_parts.push(tp);
         baked_maps.push((name.clone(), bm));

@@ -463,3 +463,77 @@ fn mcp_exposes_tex_pipe_syntax_and_bakes_inline_shader() {
     .expect("mcp shader bake");
     assert_eq!(res["summary"]["parts"][0]["preset"], "shader:part");
 }
+
+#[test]
+fn multi_part_scene_bakes_cross_part_contact_ao_and_cavity() {
+    // Two separate convex primitives touching at z = 0.24:
+    // individually each has mean_ao == 1.0 and zero cavity, but baked together as a scene
+    // the upper box casts contact AO and crevice cavity onto the base (and vice versa).
+    let single = load_input_or_inline_with_roots(
+        "base = cyl(0.62, 0.24, segs=24, at=(0, 0, 0.12))",
+        &[],
+    )
+    .expect("load single base");
+    let multi = load_input_or_inline_with_roots(
+        "base = cyl(0.62, 0.24, segs=24, at=(0, 0, 0.12))\n\
+         housing = box(0.76, 0.56, 0.44, at=(0, 0, 0.46))",
+        &[],
+    )
+    .expect("load multi scene");
+
+    let opts = BakeOptions {
+        resolution: 128,
+        ao_samples: 12,
+        ..Default::default()
+    };
+    let spec = PbrMaterialSpec::from_preset(MaterialPreset::PaintedMetal);
+
+    let solo_bundle = bake_scene_pbr(&single, Some(&spec), &BTreeMap::new(), &opts).expect("solo");
+    let multi_bundle = bake_scene_pbr(&multi, Some(&spec), &BTreeMap::new(), &opts).expect("multi");
+
+    let solo_ao = solo_bundle.summary.parts[0].stats.mean_ao;
+    let multi_base = multi_bundle
+        .summary
+        .parts
+        .iter()
+        .find(|p| p.part == "base")
+        .expect("base summary");
+    let multi_housing = multi_bundle
+        .summary
+        .parts
+        .iter()
+        .find(|p| p.part == "housing")
+        .expect("housing summary");
+
+    assert!(
+        solo_ao > 0.99,
+        "isolated convex cylinder should have ~1.0 AO, got {solo_ao}"
+    );
+    assert!(
+        multi_base.stats.mean_ao < solo_ao - 0.10,
+        "multi-part base should receive cross-part contact AO from housing (solo={solo_ao}, multi={})",
+        multi_base.stats.mean_ao
+    );
+    assert!(
+        multi_housing.stats.mean_ao < 0.96,
+        "multi-part housing should receive cross-part contact AO from base (got {})",
+        multi_housing.stats.mean_ao
+    );
+
+    // Also verify close-contact cavity is populated on the base around the housing seam
+    let (_, base_maps) = multi_bundle
+        .baked_maps
+        .iter()
+        .find(|(n, _)| n == "base")
+        .expect("base maps");
+    let contact_cav_texels = base_maps
+        .coverage
+        .iter()
+        .zip(base_maps.cavity.iter())
+        .filter(|(&cov, &c)| cov && c > 0.2)
+        .count();
+    assert!(
+        contact_cav_texels > 100,
+        "expected cross-part contact cavity texels on base, got {contact_cav_texels}"
+    );
+}
