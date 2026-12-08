@@ -100,16 +100,40 @@ pub struct KitManifest {
     pub schema: &'static str,
     pub profile: ExportProfile,
     pub units: &'static str,
+    pub coordinate_system: &'static str,
     pub grid_cm: Option<f32>,
     pub recommended_interchange: InterchangeSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lightmap: Option<LightmapSettings>,
     pub parts: Vec<ManifestAsset>,
+}
+
+#[derive(Serialize)]
+pub struct LightmapSettings {
+    pub coordinate_index: u8,
+    pub resolution: u32,
+    pub use_full_precision_uvs: bool,
+}
+
+impl LightmapSettings {
+    pub fn new(resolution: u32) -> Self {
+        Self {
+            coordinate_index: 1,
+            resolution,
+            use_full_precision_uvs: true,
+        }
+    }
 }
 
 #[derive(Serialize)]
 pub struct InterchangeSettings {
     pub collision: bool,
     pub import_collision_according_to_mesh_name: bool,
+    pub one_convex_hull_per_ucx: bool,
+    pub fallback_collision_type: &'static str,
     pub generate_lightmap_uvs: bool,
+    pub recompute_normals: bool,
+    pub recompute_tangents: bool,
     pub src_lightmap_index: u8,
     pub dst_lightmap_index: u8,
     pub interpret_lods: bool,
@@ -120,7 +144,11 @@ pub fn interchange_settings(profile: ExportProfile, collision: bool) -> Intercha
     InterchangeSettings {
         collision,
         import_collision_according_to_mesh_name: collision,
+        one_convex_hull_per_ucx: true,
+        fallback_collision_type: "none",
         generate_lightmap_uvs: false,
+        recompute_normals: false,
+        recompute_tangents: false,
         src_lightmap_index: 0,
         dst_lightmap_index: 1,
         interpret_lods: profile != ExportProfile::Nanite,
@@ -134,8 +162,10 @@ impl KitManifest {
             schema: "sculta-ue.kit.v1",
             profile,
             units: "cm",
+            coordinate_system: "right-handed-z-up",
             grid_cm,
             recommended_interchange: interchange_settings(profile, collision),
+            lightmap: None,
             parts: Vec::new(),
         }
     }

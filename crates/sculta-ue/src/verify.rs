@@ -3772,13 +3772,16 @@ fn check_uv1_layout(
             format!("{mname}: {subtexel} UV1 triangles have near-zero area"),
         );
     }
-    // 16x16 uniform grid broadphase for UV1 triangle overlap
+    // Test each pair in the first grid cell shared by both bounding boxes.
+    // This avoids storing every pair visited by the broadphase.
     let mut cells: Vec<Vec<usize>> = vec![Vec::new(); 256];
+    let mut first_cells = Vec::with_capacity(tris.len());
     for (ti, (bb, _)) in tris.iter().enumerate() {
         let x0 = ((bb[0] * 16.0).floor() as isize).clamp(0, 15) as usize;
         let x1 = ((bb[2] * 16.0).floor() as isize).clamp(0, 15) as usize;
         let y0 = ((bb[1] * 16.0).floor() as isize).clamp(0, 15) as usize;
         let y1 = ((bb[3] * 16.0).floor() as isize).clamp(0, 15) as usize;
+        first_cells.push((x0, y0));
         for gy in y0..=y1 {
             for gx in x0..=x1 {
                 cells[gy * 16 + gx].push(ti);
@@ -3786,13 +3789,12 @@ fn check_uv1_layout(
         }
     }
     let mut overlaps = 0usize;
-    let mut checked = BTreeSet::new();
-    for cell in &cells {
-        for ii in 0..cell.len() {
-            let i = cell[ii];
-            for &j in cell.iter().skip(ii + 1) {
-                let key = if i < j { (i, j) } else { (j, i) };
-                if !checked.insert(key) {
+    for (cell_index, cell) in cells.iter().enumerate() {
+        for (ii, &i) in cell.iter().enumerate() {
+            let (ix, iy) = first_cells[i];
+            for &j in &cell[ii + 1..] {
+                let (jx, jy) = first_cells[j];
+                if iy.max(jy) * 16 + ix.max(jx) != cell_index {
                     continue;
                 }
                 let (ba, ta) = &tris[i];

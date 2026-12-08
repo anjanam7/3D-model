@@ -162,3 +162,36 @@ fn error_in_a_later_output_keeps_existing_files_and_returns_json() {
             .starts_with(".sculta-ue-")
     }));
 }
+
+#[test]
+fn plain_glb_reports_only_lod0_and_the_requested_lightmap() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.0.join("part.sculta"),
+        "part = sphere(1,segs=16,rings=8)",
+    )
+    .unwrap();
+    let output = fixture.run(&[
+        "export",
+        "part.sculta",
+        "--out",
+        "part.glb",
+        "--lightmap-res",
+        "256",
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let asset = &manifest["parts"][0];
+    assert_eq!(asset["files"].as_array().unwrap().len(), 1);
+    assert_eq!(asset["lods"].as_array().unwrap().len(), 1);
+    assert_eq!(asset["lods"][0]["level"], 0);
+    assert_eq!(manifest["coordinate_system"], "right-handed-z-up");
+    assert_eq!(manifest["lightmap"]["coordinate_index"], 1);
+    assert_eq!(manifest["lightmap"]["resolution"], 256);
+    assert_eq!(manifest["lightmap"]["use_full_precision_uvs"], true);
+}

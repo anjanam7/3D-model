@@ -1,7 +1,7 @@
 use sculta_core::Scene;
 use sculta_lang::{eval_script, Dialect};
 use sculta_ue::compile::compile_scene;
-use sculta_ue::manifest::{KitManifest, ManifestAsset};
+use sculta_ue::manifest::{KitManifest, LightmapSettings, ManifestAsset};
 use sculta_ue::verify::VerifyOptions;
 use sculta_ue::{
     prepare_asset, publish_files, verify_file_with_options, AssetFile, CollisionMode,
@@ -212,6 +212,9 @@ fn parse_export_args(args: &[String]) -> Result<ExportArgs, String> {
     if ea.split_lods && !has_glb {
         return Err("--split-lods requires GLB output".into());
     }
+    if has_glb && !ea.split_lods && ea.usd.is_none() {
+        ea.cfg.lods.clear();
+    }
     Ok(ea)
 }
 
@@ -284,6 +287,7 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
         ea.verify.grid_cm,
         ea.verify.require_collision,
     );
+    manifest.lightmap = ea.cfg.lightmap_res.map(LightmapSettings::new);
     let mut files = Vec::new();
     let paths: Vec<_> = ea.out.iter().chain(ea.usd.iter()).cloned().collect();
     let path = paths.first().ok_or("missing output path")?;
