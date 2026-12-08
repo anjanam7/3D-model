@@ -38,41 +38,13 @@ fn pad4_bin(bin: &mut Vec<u8>) {
     }
 }
 
-fn pos_bounds(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
-    aabb_f32(positions)
-}
-
-fn append_f32x3(bin: &mut Vec<u8>, data: &[[f32; 3]]) -> (usize, usize) {
+fn append_floats<const N: usize>(bin: &mut Vec<u8>, data: &[[f32; N]]) -> (usize, usize) {
     pad4_bin(bin);
-    let off = bin.len();
-    for v in data {
-        bin.extend_from_slice(&canon_f32(v[0]).to_le_bytes());
-        bin.extend_from_slice(&canon_f32(v[1]).to_le_bytes());
-        bin.extend_from_slice(&canon_f32(v[2]).to_le_bytes());
+    let offset = bin.len();
+    for &value in data.iter().flatten() {
+        bin.extend_from_slice(&canon_f32(value).to_le_bytes());
     }
-    (off, data.len() * 12)
-}
-
-fn append_f32x4(bin: &mut Vec<u8>, data: &[[f32; 4]]) -> (usize, usize) {
-    pad4_bin(bin);
-    let off = bin.len();
-    for v in data {
-        bin.extend_from_slice(&canon_f32(v[0]).to_le_bytes());
-        bin.extend_from_slice(&canon_f32(v[1]).to_le_bytes());
-        bin.extend_from_slice(&canon_f32(v[2]).to_le_bytes());
-        bin.extend_from_slice(&canon_f32(v[3]).to_le_bytes());
-    }
-    (off, data.len() * 16)
-}
-
-fn append_f32x2(bin: &mut Vec<u8>, data: &[[f32; 2]]) -> (usize, usize) {
-    pad4_bin(bin);
-    let off = bin.len();
-    for v in data {
-        bin.extend_from_slice(&canon_f32(v[0]).to_le_bytes());
-        bin.extend_from_slice(&canon_f32(v[1]).to_le_bytes());
-    }
-    (off, data.len() * 8)
+    (offset, bin.len() - offset)
 }
 
 fn append_indices(bin: &mut Vec<u8>, vert_count: usize, indices: &[u32]) -> (usize, usize, u32) {
@@ -120,8 +92,8 @@ pub fn emit_glb_bytes(
     // Pack render primitives
     let mut prim_jsons: Vec<String> = Vec::with_capacity(lod.primitives.len());
     for p in &lod.primitives {
-        let (pmin, pmax) = pos_bounds(&p.positions);
-        let (pos_off, pos_len) = append_f32x3(&mut bin, &p.positions);
+        let (pmin, pmax) = aabb_f32(&p.positions);
+        let (pos_off, pos_len) = append_floats(&mut bin, &p.positions);
         let pos_bv = push_bv(pos_off, pos_len, 34962);
         let pos_acc = accs.len();
         accs.push(format!(
@@ -129,7 +101,7 @@ pub fn emit_glb_bytes(
             p.positions.len(), pmin[0], pmin[1], pmin[2], pmax[0], pmax[1], pmax[2]
         ));
 
-        let (nrm_off, nrm_len) = append_f32x3(&mut bin, &p.normals);
+        let (nrm_off, nrm_len) = append_floats(&mut bin, &p.normals);
         let nrm_bv = push_bv(nrm_off, nrm_len, 34962);
         let nrm_acc = accs.len();
         accs.push(format!(
@@ -140,7 +112,7 @@ pub fn emit_glb_bytes(
         let mut attrs = format!(r#""POSITION":{pos_acc},"NORMAL":{nrm_acc}"#);
 
         if let Some(ref tans) = p.tangents {
-            let (t_off, t_len) = append_f32x4(&mut bin, tans);
+            let (t_off, t_len) = append_floats(&mut bin, tans);
             let t_bv = push_bv(t_off, t_len, 34962);
             let t_acc = accs.len();
             accs.push(format!(
@@ -150,7 +122,7 @@ pub fn emit_glb_bytes(
             attrs.push_str(&format!(r#","TANGENT":{t_acc}"#));
         }
 
-        let (uv0_off, uv0_len) = append_f32x2(&mut bin, &p.uv0);
+        let (uv0_off, uv0_len) = append_floats(&mut bin, &p.uv0);
         let uv0_bv = push_bv(uv0_off, uv0_len, 34962);
         let uv0_acc = accs.len();
         accs.push(format!(
@@ -160,7 +132,7 @@ pub fn emit_glb_bytes(
         attrs.push_str(&format!(r#","TEXCOORD_0":{uv0_acc}"#));
 
         if let Some(ref u1) = p.uv1 {
-            let (u1_off, u1_len) = append_f32x2(&mut bin, u1);
+            let (u1_off, u1_len) = append_floats(&mut bin, u1);
             let u1_bv = push_bv(u1_off, u1_len, 34962);
             let u1_acc = accs.len();
             accs.push(format!(
@@ -200,8 +172,8 @@ pub fn emit_glb_bytes(
     // Sibling UCX_/UBX_ collider nodes (POSITION + INDICES only, no materials)
     if include_colliders {
         for col in &asset.colliders {
-            let (cmin, cmax) = pos_bounds(&col.positions);
-            let (pos_off, pos_len) = append_f32x3(&mut bin, &col.positions);
+            let (cmin, cmax) = aabb_f32(&col.positions);
+            let (pos_off, pos_len) = append_floats(&mut bin, &col.positions);
             let pos_bv = push_bv(pos_off, pos_len, 34962);
             let pos_acc = accs.len();
             accs.push(format!(

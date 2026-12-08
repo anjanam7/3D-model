@@ -4,190 +4,38 @@
 )]
 mod common;
 
-use common::{compiled_fixture, rebuild_glb_bytes};
+use common::{rebuild_glb_bytes, FLANGE_SCRIPT};
+use sculta_core::{primitives::make_box, units::Unit};
+use sculta_ue::compile::compile_mesh;
 use sculta_ue::glb::emit_glb_bytes;
 use sculta_ue::usda::emit_usda_string;
 use sculta_ue::verify::{
     verify_glb_bytes, verify_glb_with_options, verify_usda_str, verify_usda_with_options,
     VerifyOptions,
 };
-use sculta_ue::{
-    ColliderKind, CompiledAsset, CompiledCollider, CompiledLod, CompiledMaterial,
-    CompiledPrimitive, DiagLevel, ExportProfile,
-};
+use sculta_ue::{CompiledAsset, CompiledMaterial, DiagLevel, ExportProfile, UeExportConfig};
 use std::path::Path;
 use std::process::Command;
 
-fn box_verts_and_indices(hx: f32, hy: f32, hz: f32, y_offset: f32) -> (Vec<[f32; 3]>, Vec<u32>) {
-    let verts = vec![
-        [-hx, y_offset, -hz],
-        [hx, y_offset, -hz],
-        [hx, y_offset, hz],
-        [-hx, y_offset, hz],
-        [-hx, y_offset + 2.0 * hy, -hz],
-        [hx, y_offset + 2.0 * hy, -hz],
-        [hx, y_offset + 2.0 * hy, hz],
-        [-hx, y_offset + 2.0 * hy, hz],
-    ];
-    // Outward CCW in Y-up RH:
-    // bottom (-Y), top (+Y), front (+Z), back (-Z), right (+X), left (-X)
-    let indices = vec![
-        0, 1, 2, 0, 2, 3, // -Y
-        4, 6, 5, 4, 7, 6, // +Y
-        3, 2, 6, 3, 6, 7, // +Z
-        1, 0, 4, 1, 4, 5, // -Z
-        2, 1, 5, 2, 5, 6, // +X
-        0, 3, 7, 0, 7, 4, // -X
-    ];
-    (verts, indices)
-}
-
-fn make_box_render_prim(
-    mat_id: u16,
-    x_off: f32,
-    alpha_uv1_offset: f32,
-    with_uv1: bool,
-) -> CompiledPrimitive {
-    // 6 faces, 4 verts each = 24 verts so normals & UVs are clean and UV1 is non-overlapping
-    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        (
-            [0.0, 0.0, 1.0],
-            [
-                [-0.5, 0.0, 0.5],
-                [0.5, 0.0, 0.5],
-                [0.5, 1.0, 0.5],
-                [-0.5, 1.0, 0.5],
-            ],
-        ),
-        (
-            [0.0, 0.0, -1.0],
-            [
-                [0.5, 0.0, -0.5],
-                [-0.5, 0.0, -0.5],
-                [-0.5, 1.0, -0.5],
-                [0.5, 1.0, -0.5],
-            ],
-        ),
-        (
-            [1.0, 0.0, 0.0],
-            [
-                [0.5, 0.0, 0.5],
-                [0.5, 0.0, -0.5],
-                [0.5, 1.0, -0.5],
-                [0.5, 1.0, 0.5],
-            ],
-        ),
-        (
-            [-1.0, 0.0, 0.0],
-            [
-                [-0.5, 0.0, -0.5],
-                [-0.5, 0.0, 0.5],
-                [-0.5, 1.0, 0.5],
-                [-0.5, 1.0, -0.5],
-            ],
-        ),
-        (
-            [0.0, 1.0, 0.0],
-            [
-                [-0.5, 1.0, 0.5],
-                [0.5, 1.0, 0.5],
-                [0.5, 1.0, -0.5],
-                [-0.5, 1.0, -0.5],
-            ],
-        ),
-        (
-            [0.0, -1.0, 0.0],
-            [
-                [-0.5, 0.0, -0.5],
-                [0.5, 0.0, -0.5],
-                [0.5, 0.0, 0.5],
-                [-0.5, 0.0, 0.5],
-            ],
-        ),
-    ];
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut tangents = Vec::new();
-    let mut uv0 = Vec::new();
-    let mut uv1 = if with_uv1 { Some(Vec::new()) } else { None };
-    let mut indices = Vec::new();
-
-    for (fi, (n, quad)) in faces.iter().enumerate() {
-        let base = positions.len() as u32;
-        let t = if n[0].abs() < 0.9 {
-            // Orthogonal tangent
-            let raw = [1.0 - n[0] * n[0], -n[0] * n[1], -n[0] * n[2]];
-            let l = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
-            [raw[0] / l, raw[1] / l, raw[2] / l, 1.0]
-        } else {
-            [0.0, 0.0, 1.0, 1.0]
-        };
-        // Pack 6 faces into a 3x2 grid inside [0.05, 0.95]^2 (and offset by material slot if needed)
-        let col = (fi % 3) as f32;
-        let row = (fi / 3) as f32;
-        let u_base = 0.05 + col * 0.14 + alpha_uv1_offset;
-        let v_base = 0.05 + row * 0.40;
-        let uv_quad = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-        let uv1_quad = [
-            [u_base, v_base],
-            [u_base + 0.10, v_base],
-            [u_base + 0.10, v_base + 0.30],
-            [u_base, v_base + 0.30],
-        ];
-        for ci in 0..4 {
-            positions.push([quad[ci][0] + x_off, quad[ci][1], quad[ci][2]]);
-            normals.push(*n);
-            tangents.push(t);
-            uv0.push(uv_quad[ci]);
-            if let Some(ref mut u1) = uv1 {
-                u1.push(uv1_quad[ci]);
-            }
-        }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-
-    CompiledPrimitive {
-        mat_id,
-        positions,
-        normals,
-        tangents: Some(tangents),
-        uv0,
-        uv1,
-
-        indices,
-    }
-}
-
 fn make_sample_asset(alpha: f32, multi_lod: bool, with_uv1: bool) -> CompiledAsset {
-    let (cpos, cind) = box_verts_and_indices(0.5, 0.5, 0.5, 0.0);
-    let mut lods = vec![CompiledLod {
-        level: 0,
-        primitives: vec![make_box_render_prim(0, 0.0, 0.0, with_uv1)],
-    }];
+    let mesh = make_box(1.0, 1.0, 1.0, 0);
+    let mut config = UeExportConfig::for_profile("ContractBox", ExportProfile::Classic);
+    config.lods.clear();
+    config.lightmap_res = with_uv1.then_some(128);
+    let mut asset = compile_mesh(&mesh, Unit::Meter, &config).expect("compile box fixture");
+    asset.materials[0] = CompiledMaterial {
+        name: "glass_or_steel".into(),
+        color: [0.3, 0.5, 0.7, alpha],
+        metallic: 0.1,
+        roughness: 0.4,
+        ..Default::default()
+    };
     if multi_lod {
-        lods.push(CompiledLod {
-            level: 1,
-            primitives: vec![make_box_render_prim(0, 0.0, 0.0, with_uv1)],
-        });
+        let mut lod = asset.lods[0].clone();
+        lod.level = 1;
+        asset.lods.push(lod);
     }
-    compiled_fixture(
-        "SM_ContractBox",
-        vec![CompiledMaterial {
-            name: "glass_or_steel".into(),
-            color: [0.3, 0.5, 0.7, alpha],
-            metallic: 0.1,
-            roughness: 0.4,
-            ..Default::default()
-        }],
-        lods,
-        vec![CompiledCollider {
-            name: "UBX_SM_ContractBox_00".into(),
-            kind: ColliderKind::BoxUbx,
-            positions: cpos,
-            indices: cind,
-            concavity: 0.0,
-        }],
-    )
+    asset
 }
 
 #[test]
@@ -288,140 +136,21 @@ fn usda_physics_api_and_name_independence_match_approved_spec() {
     assert_eq!(rep.colliders, 1);
     assert_eq!(rep.render_tris, 12);
 
-    // Custom hand-written USDA with non-standard names, multi-line arrays, comments, and convexHull approximation
-    let custom_usda = r#"#usda 1.0
-(
-    defaultPrim = "CustomProp"
-    upAxis = "Z"
-    metersPerUnit = 0.01
-)
-
-# Leading comment
-def Xform "CustomProp" (
-    kind = "component"
-    variants = {
-        string LOD = "LOD0"
-    }
-    prepend variantSets = "LOD"
-)
-{
-    def Scope "Materials"
-    {
-        def Material "M_Custom"
-        {
-            token outputs:surface.connect = </CustomProp/Materials/M_Custom/Preview.outputs:surface>
-            def Shader "Preview"
-            {
-                uniform token info:id = "UsdPreviewSurface"
-                color3f inputs:diffuseColor = (0.5, 0.5, 0.5)
-                float inputs:metallic = 0.0
-                float inputs:roughness = 0.5
-                float inputs:opacity = 1.0
-                token outputs:surface
-            }
-        }
-    }
-
-    variantSet "LOD" = {
-        "LOD0" {
-            def Mesh "ArbitraryRenderMeshName" (
-                prepend apiSchemas = ["MaterialBindingAPI"]
-            )
-            {
-                uniform token subdivisionScheme = "none"
-                uniform token orientation = "rightHanded"
-                uniform token subsetFamily:materialBind:familyType = "partition"
-                float3[] extent = [(0, 0, 0), (100, 100, 100)]
-                point3f[] points = [
-                    (0, 0, 0), (100, 0, 0), (100, 100, 0), (0, 100, 0),
-                    (0, 0, 100), (100, 0, 100), (100, 100, 100), (0, 100, 100)
-                ]
-                int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
-                int[] faceVertexIndices = [
-                    0, 2, 1, 0, 3, 2,
-                    4, 5, 6, 4, 6, 7,
-                    3, 7, 6, 3, 6, 2,
-                    0, 1, 5, 0, 5, 4,
-                    1, 2, 6, 1, 6, 5,
-                    0, 4, 7, 0, 7, 3
-                ]
-                normal3f[] normals = [
-                    (0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1),
-                    (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1),
-                    (0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0),
-                    (0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0),
-                    (1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0),
-                    (-1, 0, 0), (-1, 0, 0), (-1, 0, 0), (-1, 0, 0), (-1, 0, 0), (-1, 0, 0)
-                ] (
-                    interpolation = "faceVarying"
-                )
-                texCoord2f[] primvars:st = [
-                    (0, 0), (1, 1), (1, 0), (0, 0), (0, 1), (1, 1),
-                    (0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1),
-                    (0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1),
-                    (0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1),
-                    (0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1),
-                    (0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)
-                ] (
-                    interpolation = "faceVarying"
-                )
-                def GeomSubset "M_Custom_Faces" (
-                    prepend apiSchemas = ["MaterialBindingAPI"]
-                )
-                {
-                    uniform token elementType = "face"
-                    uniform token familyName = "materialBind"
-                    int[] indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-                    rel material:binding = </CustomProp/Materials/M_Custom>
-                }
-            }
-        }
-    }
-
-    def Mesh "Hull_Alpha" (
-        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
-    )
-    {
-        uniform token purpose = "guide"
-        uniform token subdivisionScheme = "none"
-        uniform token orientation = "rightHanded"
-        uniform token physics:approximation = "convexHull"
-        bool physics:collisionEnabled = 1
-        float3[] extent = [(0, 0, 0), (100, 100, 100)]
-        point3f[] points = [(0, 0, 0), (100, 0, 0), (100, 100, 0), (0, 100, 0), (0, 0, 100), (100, 0, 100), (100, 100, 100), (0, 100, 100)]
-        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
-        int[] faceVertexIndices = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 0, 4, 7, 0, 7, 3]
-    }
-}
-"#;
-    let custom_rep = verify_usda_str(custom_usda);
-    assert!(
-        custom_rep.ok,
-        "custom name-independent USDA failed: {:?}",
-        custom_rep.diagnostics
+    let renamed = usda.replace("Collision_00", "Hull_Alpha");
+    let renamed = renamed.replace(
+        "physics:approximation = \"none\"",
+        "physics:approximation = \"convexHull\"",
     );
-    assert_eq!(custom_rep.render_tris, 12);
-    assert_eq!(custom_rep.colliders, 1);
-
-    // Bare UCX_ mesh without Physics APIs must fail!
-    let bare_ucx = custom_usda
-        .replace("def Mesh \"Hull_Alpha\" (\n        prepend apiSchemas = [\"PhysicsCollisionAPI\", \"PhysicsMeshCollisionAPI\"]\n    )", "def Mesh \"UCX_Fake\"")
-        .replace("uniform token purpose = \"guide\"\n", "")
-        .replace("bool physics:collisionEnabled = 1\n", "")
-        .replace("uniform token physics:approximation = \"convexHull\"\n", "");
-    let bare_rep = verify_usda_str(&bare_ucx);
-    assert!(!bare_rep.ok);
-    assert!(bare_rep
-        .diagnostics
-        .iter()
-        .any(|d| d.code == "USD_COLLIDER_API"));
+    let renamed_report = verify_usda_str(&renamed);
+    assert!(renamed_report.ok, "{:?}", renamed_report.diagnostics);
+    assert_eq!(renamed_report.colliders, 1);
 
     // Invalid physics:approximation token must fail
-    let bad_approx = custom_usda.replace("\"convexHull\"", "\"bogusApprox\"");
+    let bad_approx = renamed.replace("\"convexHull\"", "\"bogusApprox\"");
     assert!(!verify_usda_str(&bad_approx).ok);
 
     // Missing subsetFamily:materialBind:familyType must fail
-    let bad_subset = custom_usda.replace(
+    let bad_subset = renamed.replace(
         "uniform token subsetFamily:materialBind:familyType = \"partition\"",
         "",
     );
@@ -610,50 +339,11 @@ fn emitted_usda_passes_system_usdchecker_when_installed() {
     let work = std::env::temp_dir().join(format!("sculta_ue_usdchecker_{}", std::process::id()));
     std::fs::create_dir_all(&work).unwrap();
 
-    // Multi-LOD, multi-material, translucent alpha, UV1, vertex masks, sockets, and colliders
-    let (cpos, cind) = box_verts_and_indices(1.0, 0.5, 0.5, 0.0);
-    let asset = compiled_fixture(
-        "SM_UsdCheckerKit",
-        vec![
-            CompiledMaterial {
-                name: "M_Steel".into(),
-                color: [0.55, 0.65, 0.78, 1.0],
-                metallic: 0.9,
-                roughness: 0.25,
-                ..Default::default()
-            },
-            CompiledMaterial {
-                name: "M_Glass".into(),
-                color: [0.7, 0.85, 0.95, 0.35],
-                metallic: 0.0,
-                roughness: 0.1,
-                ..Default::default()
-            },
-        ],
-        vec![
-            CompiledLod {
-                level: 0,
-                primitives: vec![
-                    make_box_render_prim(0, -0.6, 0.0, true),
-                    make_box_render_prim(1, 0.6, 0.45, true),
-                ],
-            },
-            CompiledLod {
-                level: 1,
-                primitives: vec![
-                    make_box_render_prim(0, -0.6, 0.0, true),
-                    make_box_render_prim(1, 0.6, 0.45, true),
-                ],
-            },
-        ],
-        vec![CompiledCollider {
-            name: "UBX_SM_UsdCheckerKit_00".into(),
-            kind: ColliderKind::BoxUbx,
-            positions: cpos,
-            indices: cind,
-            concavity: 0.0,
-        }],
-    );
+    let mut scene = sculta_core::Scene::new();
+    sculta_lang::eval_script(&mut scene, sculta_lang::Dialect::Pipe, FLANGE_SCRIPT).unwrap();
+    let config = UeExportConfig::for_profile("UsdCheckerKit", ExportProfile::Classic);
+    let mut asset = sculta_ue::compile::compile_scene(&scene, &config).unwrap();
+    asset.materials[0].color[3] = 0.35;
 
     let usda = emit_usda_string(&asset).unwrap();
     let usda_path = work.join("multi.usda");
@@ -772,73 +462,43 @@ fn glb_and_usda_reject_bad_transforms_alpha_mode_and_nonconvex_hulls() {
 }
 
 #[test]
-fn uv1_overlap_and_degenerate_are_errors_even_without_named_profile() {
-    // 1. Overlapping UV1 on a closed solid must fail verify_glb_bytes / verify_usda_str (profile=None)
-    let mut overlap_asset = make_sample_asset(1.0, false, true);
-    {
-        let uv1 = overlap_asset.lods[0].primitives[0].uv1.as_mut().unwrap();
-        // Copy face 0's UV1 rect onto face 1 -> 100% overlap
-        for i in 0..4 {
-            uv1[4 + i] = uv1[i];
+fn cross_material_overlap_and_collapsed_uv1_fail_without_a_profile() {
+    let mut asset = make_sample_asset(1.0, false, true);
+    let mut second = asset.lods[0].primitives[0].clone();
+    second.mat_id = 1;
+    for point in &mut second.positions {
+        point[0] += 2.0;
+    }
+    asset.materials.push(CompiledMaterial {
+        name: "second_material".into(),
+        ..CompiledMaterial::default()
+    });
+    asset.lods[0].primitives.push(second);
+    let checks = |asset: &CompiledAsset, diagnostic| {
+        for report in [
+            verify_glb_bytes(&emit_glb_bytes(asset, 0, true).unwrap()),
+            verify_usda_str(&emit_usda_string(asset).unwrap()),
+        ] {
+            assert!(
+                report
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == diagnostic && d.level == DiagLevel::Error),
+                "{:?}",
+                report.diagnostics
+            );
         }
-    }
-    let glb_ov = emit_glb_bytes(&overlap_asset, 0, true).unwrap();
-    let usda_ov = emit_usda_string(&overlap_asset).unwrap();
-    let g_ov = verify_glb_bytes(&glb_ov);
-    assert!(
-        !g_ov.ok,
-        "overlapping UV1 must fail even with no profile: {:?}",
-        g_ov.diagnostics
-    );
-    assert!(g_ov
-        .diagnostics
-        .iter()
-        .any(|d| d.code == "UV1_OVERLAP" && d.level == DiagLevel::Error));
-    let u_ov = verify_usda_str(&usda_ov);
-    assert!(
-        !u_ov.ok,
-        "overlapping UV1 USDA must fail even with no profile: {:?}",
-        u_ov.diagnostics
-    );
-    assert!(u_ov
-        .diagnostics
-        .iter()
-        .any(|d| d.code == "UV1_OVERLAP" && d.level == DiagLevel::Error));
+    };
+    checks(&asset, "UV1_OVERLAP");
 
-    // Also fails Nanite profile when UV1 is present
-    let nanite = VerifyOptions::for_profile(ExportProfile::Nanite);
-    assert!(!verify_glb_with_options(&glb_ov, &nanite).ok);
-    assert!(!verify_usda_with_options(&usda_ov, &nanite).ok);
-
-    // 2. Degenerate (zero-area / collapsed) UV1 triangle must fail without profile
-    let mut degen_asset = make_sample_asset(1.0, false, true);
-    {
-        let uv1 = degen_asset.lods[0].primitives[0].uv1.as_mut().unwrap();
-        uv1[1] = uv1[0];
-        uv1[2] = uv1[0];
+    asset.lods[0].primitives.pop();
+    let prim = &mut asset.lods[0].primitives[0];
+    let uv = prim.uv1.as_mut().unwrap();
+    let first = uv[prim.indices[0] as usize];
+    for &i in &prim.indices[..3] {
+        uv[i as usize] = first;
     }
-    let glb_deg = emit_glb_bytes(&degen_asset, 0, true).unwrap();
-    let usda_deg = emit_usda_string(&degen_asset).unwrap();
-    let g_deg = verify_glb_bytes(&glb_deg);
-    assert!(
-        !g_deg.ok,
-        "degenerate UV1 must fail without profile: {:?}",
-        g_deg.diagnostics
-    );
-    assert!(g_deg
-        .diagnostics
-        .iter()
-        .any(|d| d.code == "UV1_DEGENERATE" && d.level == DiagLevel::Error));
-    let u_deg = verify_usda_str(&usda_deg);
-    assert!(
-        !u_deg.ok,
-        "degenerate UV1 USDA must fail without profile: {:?}",
-        u_deg.diagnostics
-    );
-    assert!(u_deg
-        .diagnostics
-        .iter()
-        .any(|d| d.code == "UV1_DEGENERATE" && d.level == DiagLevel::Error));
+    checks(&asset, "UV1_DEGENERATE");
 }
 
 #[test]

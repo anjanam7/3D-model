@@ -10,11 +10,11 @@
 
 use crate::collision::build_colliders;
 use crate::hygiene::{
-    aabb_vec3, canon_f32, compute_pivot_offset_zup, merge_parts_zup, normalize_asset_name,
-    shift_mesh_zup, triangulate_corners_safe, zup_to_yup_dir, zup_to_yup_pos,
+    canon_f32, check_shell_winding, compute_pivot_offset_zup, merge_parts_zup,
+    normalize_asset_name, shift_mesh_zup, triangulate_corners_safe, uv_orient2d,
+    uv_tri2d_strict_overlap, zup_to_yup_dir, zup_to_yup_pos,
 };
 use crate::tangent::{compute_tangents, quant_dir_key, TriCornerInput};
-use crate::verify::{uv_orient2d, uv_tri2d_strict_overlap};
 use crate::{
     CompiledAsset, CompiledLod, CompiledMaterial, CompiledPrimitive, DiagLevel, Diagnostic,
     ExportProfile, UeExportConfig, UvMode,
@@ -27,7 +27,7 @@ use sculta_core::mesh::{edge_key, Material, PolyMesh};
 use sculta_core::ops::decimate_mesh;
 use sculta_core::scene::Scene;
 use sculta_core::units::Unit;
-use sculta_core::uv::unwrap_lscm;
+use sculta_core::uv::{pack_uv_rectangles, unwrap_lscm};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -237,8 +237,16 @@ fn compile_mesh_with_parts(
         return Err("strict solid check failed: zero or negligible solid volume".into());
     }
 
+    if inv.components > 1 {
+        check_shell_winding(&work, scale)
+            .map_err(|(code, msg)| format!("[{code}] {name}: {msg}"))?;
+    }
+
     // Physical scale diagnostics (< 1 cm or > 100 m)
-    let (bb_min, bb_max) = aabb_vec3(&work.verts);
+    let sculta_core::math::Aabb {
+        min: bb_min,
+        max: bb_max,
+    } = work.aabb();
     let ext_m = [
         (bb_max.x - bb_min.x) * scale,
         (bb_max.y - bb_min.y) * scale,
@@ -406,17 +414,6 @@ fn compile_mesh_with_parts(
     );
     if lod0_prims.is_empty() {
         return Err("mesh produced zero valid primitives".into());
-    }
-    if inv.components > 1 {
-        let geometry: Vec<_> = lod0_prims
-            .iter()
-            .map(|prim| (prim.positions.as_slice(), prim.indices.as_slice()))
-            .collect();
-        let mut topology_diagnostics = Vec::new();
-        crate::verify::check_render_mesh_topology_m(&name, &geometry, &mut topology_diagnostics);
-        if let Some(diagnostic) = topology_diagnostics.into_iter().next() {
-            return Err(format!("[{}] {}", diagnostic.code, diagnostic.message));
-        }
     }
     let lod0_tri_count: usize = lod0_prims.iter().map(|p| p.indices.len() / 3).sum();
 
@@ -810,171 +807,6 @@ fn split_connected_uv_components(
     out
 }
 
-#[derive(Clone, Copy)]
-struct PackRect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-}
-
-#[derive(Clone, Copy)]
-enum UvPackHeur {
-    Bssf,
-    Blsf,
-    Baf,
-}
-
-fn try_pack_uv1_single(
-    sizes: &[(f64, f64)],
-    order: &[usize],
-    heur: UvPackHeur,
-    scale: f64,
-    bin: f64,
-    gutter: f64,
-) -> Option<Vec<(f64, f64, bool)>> {
-    let mut free = vec![PackRect {
-        x: 0.0,
-        y: 0.0,
-        w: bin,
-        h: bin,
-    }];
-    let mut placed = vec![(0.0, 0.0, false); sizes.len()];
-
-    for &idx in order {
-        let w = sizes[idx].0 * scale;
-        let h = sizes[idx].1 * scale;
-        let mut best: Option<(f64, f64, f64, f64, f64, f64, bool)> = None;
-        for rot in [false, true] {
-            let (rw, rh) = if rot { (h, w) } else { (w, h) };
-            let cw = rw + gutter;
-            let ch = rh + gutter;
-            for fr in &free {
-                if cw > fr.w + 1e-9 || ch > fr.h + 1e-9 {
-                    continue;
-                }
-                let (p1, p2) = match heur {
-                    UvPackHeur::Bssf => ((fr.w - cw).min(fr.h - ch), (fr.w - cw).max(fr.h - ch)),
-                    UvPackHeur::Blsf => ((fr.w - cw).max(fr.h - ch), (fr.w - cw).min(fr.h - ch)),
-                    UvPackHeur::Baf => (fr.w * fr.h - cw * ch, (fr.w - cw).min(fr.h - ch)),
-                };
-                if best.is_none_or(|(bp1, bp2, ..)| {
-                    p1 < bp1 - 1e-9 || ((p1 - bp1).abs() <= 1e-9 && p2 < bp2)
-                }) {
-                    best = Some((p1, p2, fr.x, fr.y, cw, ch, rot));
-                }
-            }
-        }
-        let (_, _, px, py, pw, ph, rot) = best?;
-        placed[idx] = (px, py, rot);
-
-        let mut next_free = Vec::with_capacity(free.len() + 4);
-        for fr in &free {
-            if px >= fr.x + fr.w - 1e-9
-                || px + pw <= fr.x + 1e-9
-                || py >= fr.y + fr.h - 1e-9
-                || py + ph <= fr.y + 1e-9
-            {
-                next_free.push(*fr);
-                continue;
-            }
-            if px > fr.x + 1e-9 {
-                next_free.push(PackRect {
-                    x: fr.x,
-                    y: fr.y,
-                    w: px - fr.x,
-                    h: fr.h,
-                });
-            }
-            if px + pw < fr.x + fr.w - 1e-9 {
-                next_free.push(PackRect {
-                    x: px + pw,
-                    y: fr.y,
-                    w: (fr.x + fr.w) - (px + pw),
-                    h: fr.h,
-                });
-            }
-            if py > fr.y + 1e-9 {
-                next_free.push(PackRect {
-                    x: fr.x,
-                    y: fr.y,
-                    w: fr.w,
-                    h: py - fr.y,
-                });
-            }
-            if py + ph < fr.y + fr.h - 1e-9 {
-                next_free.push(PackRect {
-                    x: fr.x,
-                    y: py + ph,
-                    w: fr.w,
-                    h: (fr.y + fr.h) - (py + ph),
-                });
-            }
-        }
-        let mut pruned = Vec::with_capacity(next_free.len());
-        for i in 0..next_free.len() {
-            let a = next_free[i];
-            if a.w < 1e-6 || a.h < 1e-6 {
-                continue;
-            }
-            let contained = (0..next_free.len()).any(|j| {
-                if i == j {
-                    return false;
-                }
-                let b = next_free[j];
-                a.x >= b.x - 1e-9
-                    && a.y >= b.y - 1e-9
-                    && a.x + a.w <= b.x + b.w + 1e-9
-                    && a.y + a.h <= b.y + b.h + 1e-9
-            });
-            if !contained {
-                pruned.push(a);
-            }
-        }
-        free = pruned;
-    }
-    Some(placed)
-}
-
-fn try_pack_uv1(
-    sizes: &[(f64, f64)],
-    scale: f64,
-    usable: f64,
-    gutter: f64,
-) -> Option<Vec<(f64, f64, bool)>> {
-    let n = sizes.len();
-    let bin = usable + gutter;
-
-    let mut ord_max: Vec<usize> = (0..n).collect();
-    ord_max.sort_by(|&a, &b| {
-        sizes[b]
-            .0
-            .max(sizes[b].1)
-            .total_cmp(&sizes[a].0.max(sizes[a].1))
-            .then_with(|| (sizes[b].0 * sizes[b].1).total_cmp(&(sizes[a].0 * sizes[a].1)))
-    });
-    let mut ord_area: Vec<usize> = (0..n).collect();
-    ord_area.sort_by(|&a, &b| (sizes[b].0 * sizes[b].1).total_cmp(&(sizes[a].0 * sizes[a].1)));
-    let mut ord_perim: Vec<usize> = (0..n).collect();
-    ord_perim.sort_by(|&a, &b| (sizes[b].0 + sizes[b].1).total_cmp(&(sizes[a].0 + sizes[a].1)));
-    let mut ord_diff: Vec<usize> = (0..n).collect();
-    ord_diff.sort_by(|&a, &b| {
-        (sizes[b].0 - sizes[b].1)
-            .abs()
-            .total_cmp(&(sizes[a].0 - sizes[a].1).abs())
-            .then_with(|| (sizes[b].0 * sizes[b].1).total_cmp(&(sizes[a].0 * sizes[a].1)))
-    });
-
-    for ord in [&ord_max, &ord_area, &ord_perim, &ord_diff] {
-        for heur in [UvPackHeur::Bssf, UvPackHeur::Blsf, UvPackHeur::Baf] {
-            if let Some(p) = try_pack_uv1_single(sizes, ord, heur, scale, bin, gutter) {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
 fn generate_uv1(
     mesh: &PolyMesh,
     hard_angle_deg: f64,
@@ -1178,7 +1010,7 @@ fn generate_uv1(
 
     let mut lo = s_tiny;
     let mut hi = s_hi.max(lo * 1.1);
-    let mut best_pack = try_pack_uv1(&sizes, lo, usable, pack_gutter).ok_or_else(|| {
+    let mut best_pack = pack_uv_rectangles(&sizes.iter().map(|&(w, h)| (w * lo, h * lo)).collect::<Vec<_>>(), usable, pack_gutter).ok_or_else(|| {
         format!(
             "cannot pack {} lightmap charts with a four-texel gutter at {res}x{res}; increase --lightmap-res or split the mesh",
             charts.len()
@@ -1188,7 +1020,14 @@ fn generate_uv1(
 
     for _ in 0..28 {
         let mid = 0.5 * (lo + hi);
-        if let Some(p) = try_pack_uv1(&sizes, mid, usable, pack_gutter) {
+        if let Some(p) = pack_uv_rectangles(
+            &sizes
+                .iter()
+                .map(|&(w, h)| (w * mid, h * mid))
+                .collect::<Vec<_>>(),
+            usable,
+            pack_gutter,
+        ) {
             best_pack = p;
             best_scale = mid;
             lo = mid;

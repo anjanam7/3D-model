@@ -160,16 +160,7 @@ fn push_int_list(buf: &mut String, ints: &[u32]) {
 }
 
 fn sanitize_prim_name(s: &str) -> String {
-    let clean: String = s
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let clean = crate::hygiene::sanitize_name(s);
     let trimmed = clean.trim_matches('_');
     if trimmed.is_empty() {
         "Prim".into()

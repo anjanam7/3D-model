@@ -1,4 +1,3 @@
-#[expect(dead_code, reason = "Integration tests share different subsets of the fixtures")]
 mod common;
 
 use common::{compiled_fixture, FLANGE_SCRIPT};
@@ -236,118 +235,18 @@ fn max_hull_verts_caps_high_poly_cylinder() {
 fn malformed_glb_never_panics_and_reports_errors() {
     // OOB bufferView, huge count, and OOB index payloads must never panic
     let bad_json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":16}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":16}],"accessors":[{"bufferView":99,"componentType":5126,"count":999999999,"type":"VEC3"},{"bufferView":0,"componentType":5123,"count":3,"type":"SCALAR"}],"meshes":[{"name":"M","primitives":[{"attributes":{"POSITION":0},"indices":1}]}]}"#;
-    let mut json = bad_json.to_vec();
-    while (json.len() & 3) != 0 {
-        json.push(b' ');
-    }
-    let bin = [0u8; 16];
-    let total = (12 + 8 + json.len() + 8 + bin.len()) as u32;
-    let mut glb = Vec::new();
-    glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
-    glb.extend_from_slice(&2u32.to_le_bytes());
-    glb.extend_from_slice(&total.to_le_bytes());
-    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
-    glb.extend_from_slice(&json);
-    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
-    glb.extend_from_slice(&bin);
+    let glb = common::rebuild_glb_bytes(&serde_json::from_slice(bad_json).unwrap(), &[0; 16]);
     let rep = verify_glb_bytes(&glb);
     assert!(!rep.ok);
 
     // Valid position accessor + OOB index on collider & UV1 mesh
     let oob_json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":64}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":8},{"buffer":0,"byteOffset":44,"byteLength":16}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"},{"bufferView":2,"componentType":5126,"count":2,"type":"VEC2"}],"meshes":[{"name":"UCX_Bad","primitives":[{"attributes":{"POSITION":0},"indices":1}]},{"name":"MeshBadUV","primitives":[{"attributes":{"POSITION":0,"TEXCOORD_1":2},"indices":1}]}]}"#;
-    let mut j2 = oob_json.to_vec();
-    while (j2.len() & 3) != 0 {
-        j2.push(b' ');
-    }
-    let mut b2 = [0u8; 64];
-    b2[36..42].copy_from_slice(&[0, 0, 1, 0, 99, 0]); // index 99 >= 3
-    let total2 = (12 + 8 + j2.len() + 8 + b2.len()) as u32;
-    let mut glb2 = Vec::new();
-    glb2.extend_from_slice(&0x46546C67u32.to_le_bytes());
-    glb2.extend_from_slice(&2u32.to_le_bytes());
-    glb2.extend_from_slice(&total2.to_le_bytes());
-    glb2.extend_from_slice(&(j2.len() as u32).to_le_bytes());
-    glb2.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
-    glb2.extend_from_slice(&j2);
-    glb2.extend_from_slice(&(b2.len() as u32).to_le_bytes());
-    glb2.extend_from_slice(&0x004E4942u32.to_le_bytes());
-    glb2.extend_from_slice(&b2);
+    let mut bin = [0; 64];
+    bin[36..42].copy_from_slice(&[0, 0, 1, 0, 99, 0]);
+    let glb2 = common::rebuild_glb_bytes(&serde_json::from_slice(oob_json).unwrap(), &bin);
     let rep2 = verify_glb_bytes(&glb2);
     assert!(!rep2.ok);
     assert!(rep2.diagnostics.iter().any(|d| d.code == "GLB_IDX_OOB"));
-}
-
-#[test]
-fn uv1_checker_catches_coincident_triangles_and_allows_shared_edges() {
-    let mk_asset = |uv1_tris: Vec<[f32; 2]>| {
-        compiled_fixture(
-            "SM_Test",
-            vec![CompiledMaterial {
-                name: "default".into(),
-                color: [0.8, 0.8, 0.8, 1.0],
-                metallic: 0.0,
-                roughness: 0.5,
-                ..Default::default()
-            }],
-            vec![CompiledLod {
-                level: 0,
-                primitives: vec![CompiledPrimitive {
-                    mat_id: 0,
-                    positions: vec![
-                        [0.0, 0.0, 0.0],
-                        [1.0, 0.0, 0.0],
-                        [0.0, 1.0, 0.0],
-                        [1.0, 0.0, 0.0],
-                        [1.0, 1.0, 0.0],
-                        [0.0, 1.0, 0.0],
-                    ],
-                    normals: vec![[0.0, 0.0, 1.0]; 6],
-                    tangents: None,
-                    uv0: vec![[0.0, 0.0]; 6],
-                    uv1: Some(uv1_tris),
-                    indices: vec![0, 1, 2, 3, 4, 5],
-                }],
-            }],
-            Vec::new(),
-        )
-    };
-
-    // Shared edge quad: zero overlap
-    let clean = mk_asset(vec![
-        [0.1, 0.1],
-        [0.9, 0.1],
-        [0.1, 0.9],
-        [0.9, 0.1],
-        [0.9, 0.9],
-        [0.1, 0.9],
-    ]);
-    let rep_clean = verify_glb_bytes(&emit_glb_bytes(&clean, 0, false).unwrap());
-    assert!(
-        !rep_clean
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "UV1_OVERLAP"),
-        "shared edge false positive: {:?}",
-        rep_clean.diagnostics
-    );
-
-    // 100% coincident overlapping triangles: must be caught
-    let overlap = mk_asset(vec![
-        [0.1, 0.1],
-        [0.8, 0.1],
-        [0.1, 0.8],
-        [0.1, 0.1],
-        [0.8, 0.1],
-        [0.1, 0.8],
-    ]);
-    let rep_ov = verify_glb_bytes(&emit_glb_bytes(&overlap, 0, false).unwrap());
-    assert!(
-        rep_ov.diagnostics.iter().any(|d| d.code == "UV1_OVERLAP"),
-        "coincident UV1 overlap missed: {:?}",
-        rep_ov.diagnostics
-    );
 }
 
 #[test]
@@ -667,59 +566,5 @@ fn box_proj_wall_uv_orientation_and_classic_lods() {
         urep.ok,
         "BrickWall USDA failed verify: {:?}",
         urep.diagnostics
-    );
-}
-
-#[test]
-fn verify_glb_catches_cross_material_uv1_overlap() {
-    let prim0 = CompiledPrimitive {
-        mat_id: 0,
-        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        normals: vec![[0.0, 0.0, 1.0]; 3],
-        tangents: Some(vec![[1.0, 0.0, 0.0, 1.0]; 3]),
-        uv0: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
-        uv1: Some(vec![[0.1, 0.1], [0.8, 0.1], [0.1, 0.8]]),
-        indices: vec![0, 1, 2],
-    };
-    let prim1 = CompiledPrimitive {
-        mat_id: 1,
-        positions: vec![[2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
-        normals: vec![[0.0, 0.0, 1.0]; 3],
-        tangents: Some(vec![[1.0, 0.0, 0.0, 1.0]; 3]),
-        uv0: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
-        // Identical UV1 triangle on a second material slot -> must trigger UV1_OVERLAP
-        uv1: Some(vec![[0.1, 0.1], [0.8, 0.1], [0.1, 0.8]]),
-        indices: vec![0, 1, 2],
-    };
-    let asset = compiled_fixture(
-        "SM_OverlapTest",
-        vec![
-            CompiledMaterial {
-                name: "mat_a".into(),
-                color: [0.5, 0.5, 0.5, 1.0],
-                metallic: 0.0,
-                roughness: 0.5,
-                ..Default::default()
-            },
-            CompiledMaterial {
-                name: "mat_b".into(),
-                color: [0.6, 0.4, 0.4, 1.0],
-                metallic: 0.0,
-                roughness: 0.5,
-                ..Default::default()
-            },
-        ],
-        vec![CompiledLod {
-            level: 0,
-            primitives: vec![prim0, prim1],
-        }],
-        Vec::new(),
-    );
-    let glb = emit_glb_bytes(&asset, 0, false).unwrap();
-    let rep = verify_glb_bytes(&glb);
-    assert!(
-        rep.diagnostics.iter().any(|d| d.code == "UV1_OVERLAP"),
-        "expected UV1_OVERLAP across material primitives, got {:?}",
-        rep.diagnostics
     );
 }

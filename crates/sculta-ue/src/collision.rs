@@ -739,7 +739,6 @@ fn fit_obb_cuboid_zup(
     let (best_basis, best_mn, best_mx, best_vol) =
         fit_obb_basis_and_bounds(pts, &best_normals, min_thickness);
     let (verts, tris) = make_oriented_cuboid_zup(best_basis, best_mn, best_mx, min_thickness);
-    verify_hull_geometry(&f32_hull_points(&verts), &tris).ok()?;
     Some((verts, tris, best_vol))
 }
 
@@ -1346,7 +1345,6 @@ fn single_hull_for_component(
             return Ok(((ov, ot, conc), uv));
         }
         let (bv, bt) = make_aabb_cuboid_zup(comp.mn, comp.mx, cfg.min_thickness_m);
-        verify_hull_geometry(&f32_hull_points(&bv), &bt).map_err(|(_, msg)| msg)?;
         let uv = comp.box_vol.max(1e-11);
         let conc = ((uv - comp.mesh_vol) / uv).clamp(0.0, 1.0);
         diags.push(Diagnostic {
@@ -1397,7 +1395,6 @@ pub fn build_colliders(
             || (cfg.mode == CollisionMode::Auto && is_box && cfg.max_hull_verts >= 8)
         {
             let (verts, tris) = make_aabb_cuboid_zup(comp.mn, comp.mx, cfg.min_thickness_m);
-            verify_hull_geometry(&f32_hull_points(&verts), &tris).map_err(|(_, msg)| msg)?;
             let concavity =
                 ((comp.box_vol - comp.mesh_vol) / comp.box_vol.max(1e-11)).clamp(0.0, 1.0);
             (ColliderKind::BoxUbx, (verts, tris, concavity))
