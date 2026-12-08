@@ -15,28 +15,6 @@ pub fn canon_f32(x: f32) -> f32 {
     }
 }
 
-/// Convert a single display sRGB channel `[0, 1]` to linear light (IEC 61966-2-1).
-#[inline]
-pub fn srgb_to_linear(c: f32) -> f32 {
-    let c = canon_f32(c).clamp(0.0, 1.0);
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// Convert display sRGB `[r, g, b]` + linear `alpha` into linear RGBA `[0, 1]`.
-#[inline]
-pub fn srgb_rgba_to_linear(rgba: [f32; 4]) -> [f32; 4] {
-    [
-        canon_f32(srgb_to_linear(rgba[0])),
-        canon_f32(srgb_to_linear(rgba[1])),
-        canon_f32(srgb_to_linear(rgba[2])),
-        canon_f32(rgba[3]).clamp(0.0, 1.0),
-    ]
-}
-
 pub fn aabb_vec3(pts: &[Vec3]) -> (Vec3, Vec3) {
     let mut mn = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
     let mut mx = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -67,57 +45,6 @@ pub fn aabb_f32(pts: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
     )
 }
 
-/// Validate that a `PolyMesh` has finite vertex positions, finite UVs, finite material
-/// scalars, and in-bounds face vertex indices before compilation.
-pub fn validate_mesh_inputs(mesh: &PolyMesh) -> Result<(), String> {
-    if mesh.verts.is_empty() || mesh.faces.is_empty() {
-        return Err("cannot compile empty mesh".into());
-    }
-    for (vi, v) in mesh.verts.iter().enumerate() {
-        if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
-            return Err(format!("non-finite vertex position at index {vi}"));
-        }
-    }
-    let nv = mesh.verts.len();
-    let nm = mesh.materials.len();
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        if f.verts.len() < 3 {
-            return Err(format!("face {fi} has fewer than 3 vertices"));
-        }
-        if (nm == 0 && f.mat_id != 0) || (nm > 0 && (f.mat_id as usize) >= nm) {
-            return Err(format!(
-                "face {fi} references out-of-bounds material {} >= {nm}",
-                f.mat_id
-            ));
-        }
-        for &vi in &f.verts {
-            if vi >= nv {
-                return Err(format!(
-                    "face {fi} references out-of-bounds vertex {vi} >= {nv}"
-                ));
-            }
-        }
-        for (ci, &[u, v]) in f.uvs.iter().enumerate() {
-            if !u.is_finite() || !v.is_finite() {
-                return Err(format!("non-finite UV at face {fi} corner {ci}"));
-            }
-        }
-    }
-    for (mi, m) in mesh.materials.iter().enumerate() {
-        if m.color.iter().any(|c| !c.is_finite())
-            || !m.metallic.is_finite()
-            || !m.roughness.is_finite()
-            || m.emissive.iter().any(|c| !c.is_finite())
-            || !m.emissive_strength.is_finite()
-            || !m.transmission.is_finite()
-            || !m.ior.is_finite()
-        {
-            return Err(format!("non-finite material parameter at slot {mi}"));
-        }
-    }
-    Ok(())
-}
-
 #[inline]
 pub fn zup_to_yup_pos(v: Vec3, scale: f64) -> [f32; 3] {
     [
@@ -135,10 +62,6 @@ pub fn zup_to_yup_dir(v: Vec3) -> [f32; 3] {
         canon_f32(n.z as f32),
         canon_f32((-n.y) as f32),
     ]
-}
-
-pub fn normalize_sm_name(raw: &str, prefix_sm: bool) -> String {
-    normalize_asset_name(raw, None, prefix_sm)
 }
 
 /// Sanitize an asset name and apply `name_prefix` (defaulting to `SM_` when `prefix_sm` is true
@@ -186,7 +109,7 @@ pub fn normalize_asset_name(raw: &str, name_prefix: Option<&str>, prefix_sm: boo
 
 /// Merge multiple named parts in Z-up space into one `PolyMesh`, preserving material tables,
 /// per-part outward winding, shading configuration, and face tags deterministically.
-pub fn merge_parts_zup(parts: &[(&str, &Arc<PolyMesh>)]) -> Result<PolyMesh, String> {
+pub(crate) fn merge_parts_zup(parts: &[(&str, &Arc<PolyMesh>)]) -> Result<PolyMesh, String> {
     if parts.is_empty() {
         return Err("cannot compile empty scene".into());
     }
@@ -199,17 +122,6 @@ pub fn merge_parts_zup(parts: &[(&str, &Arc<PolyMesh>)]) -> Result<PolyMesh, Str
 
     for &(_, mesh) in parts {
         let base_v = out.verts.len();
-        let nv = mesh.verts.len();
-        for (src_fi, f) in mesh.faces.iter().enumerate() {
-            if f.verts.len() < 3 {
-                return Err(format!("part face {src_fi} has fewer than 3 vertices"));
-            }
-            for &vi in &f.verts {
-                if vi >= nv {
-                    return Err(format!("part face {src_fi} references OOB vertex {vi}"));
-                }
-            }
-        }
         let flip_part = mesh.signed_volume() < 0.0;
         out.verts.extend_from_slice(&mesh.verts);
 
@@ -224,7 +136,7 @@ pub fn merge_parts_zup(parts: &[(&str, &Arc<PolyMesh>)]) -> Result<PolyMesh, Str
             }
         }
 
-        for (src_fi, f) in mesh.faces.iter().enumerate() {
+        for f in &mesh.faces {
             let mut new_verts = f.verts.clone();
             let mut new_uvs = f.uvs.clone();
             if flip_part {
@@ -238,36 +150,20 @@ pub fn merge_parts_zup(parts: &[(&str, &Arc<PolyMesh>)]) -> Result<PolyMesh, Str
             }
             let fi = out.add_face_with_tags(new_verts, f.op_id, None, &f.tags);
             let new_face: &mut Face = &mut out.faces[fi];
-            new_face.mat_id = if mesh.materials.is_empty() {
-                if f.mat_id != 0 {
-                    return Err(format!(
-                        "part face {src_fi} references material {} on part with empty material table",
-                        f.mat_id
-                    ));
-                }
-                mat_remap[0]
-            } else {
-                *mat_remap.get(f.mat_id as usize).ok_or_else(|| {
-                    format!(
-                        "part face {src_fi} references out-of-bounds material {} >= {}",
-                        f.mat_id,
-                        mesh.materials.len()
-                    )
-                })?
-            };
+            new_face.mat_id = mat_remap[f.mat_id as usize];
             new_face.uvs = new_uvs;
         }
     }
     Ok(out)
 }
 
-/// Compute pivot shift in Z-up model units (`BottomCenter`, `Corner`, or `Origin`/`Keep`).
+/// Compute pivot shift in Z-up model units (`BottomCenter`, `Corner`, or `Origin`).
 pub fn compute_pivot_offset_zup(mesh: &PolyMesh, mode: PivotMode) -> Vec3 {
     if mesh.verts.is_empty() {
         return Vec3::ZERO;
     }
     match mode {
-        PivotMode::Keep | PivotMode::Origin => Vec3::ZERO,
+        PivotMode::Origin => Vec3::ZERO,
         PivotMode::BottomCenter => -Pivot::Base.resolve(mesh),
         PivotMode::Corner => {
             let (min, _) = aabb_vec3(&mesh.verts);

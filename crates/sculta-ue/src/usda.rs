@@ -7,24 +7,12 @@
 //! - Emits `UsdPreviewSurface` with `inputs:opacity` (alpha) and `inputs:diffuseColor`.
 //! - Places name-independent `purpose = "guide"` `UsdPhysics` colliders (`Collision_XX`) outside the LOD variants.
 
-use crate::collision::quickhull_3d;
+use crate::collision::{quickhull_3d, verify_hull_geometry};
 use crate::hygiene::{aabb_f32, canon_f32};
-use crate::verify::{verify_hull_geometry, VerifyOptions};
-use crate::{AssetEmitter, CompiledAsset, CompiledCollider, CompiledLod, DiagLevel};
+use crate::{CompiledAsset, CompiledCollider, CompiledLod};
 use sculta_core::math::Vec3;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
-
-pub struct UsdaEmitter;
-
-impl AssetEmitter for UsdaEmitter {
-    fn emit(&self, asset: &CompiledAsset, out: &mut dyn Write) -> Result<(), String> {
-        let text = emit_usda_string(asset)?;
-        out.write_all(text.as_bytes())
-            .map_err(|e| format!("write usda: {e}"))
-    }
-}
 
 #[inline]
 fn round_7(val: f32) -> f32 {
@@ -56,27 +44,24 @@ struct UsdColliderGeometry<'a> {
 /// Re-hull the serialized points if their original connectivity is invalid.
 fn collider_in_centimetres(col: &CompiledCollider) -> Result<UsdColliderGeometry<'_>, String> {
     let pts: Vec<_> = col.positions.iter().map(|&p| yup_to_zup_cm(p)).collect();
-    let opts = VerifyOptions {
-        max_hull_verts: usize::MAX,
-        ..VerifyOptions::default()
-    };
-    let valid = |pos: &[[f32; 3]], indices: &[u32], metres_per_unit| {
-        let mut diagnostics = Vec::new();
-        verify_hull_geometry(
-            &col.name,
-            pos,
-            indices,
-            metres_per_unit,
-            &opts,
-            &mut diagnostics,
-        );
-        diagnostics.iter().all(|d| d.level != DiagLevel::Error)
-    };
-    if valid(&pts, &col.indices, 0.01) || !valid(&col.positions, &col.indices, 1.0) {
-        return Ok(UsdColliderGeometry {
-            points: pts,
-            indices: Cow::Borrowed(&col.indices),
-        });
+    let points_m: Vec<_> = pts
+        .iter()
+        .map(|p| Vec3::from_array(p.map(f64::from)) * 0.01)
+        .collect();
+    let tris: Vec<_> = col
+        .indices
+        .chunks_exact(3)
+        .map(|t| [t[0] as usize, t[1] as usize, t[2] as usize])
+        .collect();
+    match verify_hull_geometry(&points_m, &tris) {
+        Ok(()) => {
+            return Ok(UsdColliderGeometry {
+                points: pts,
+                indices: Cow::Borrowed(&col.indices),
+            })
+        }
+        Err(("COLLIDER_NONCONVEX" | "COLLIDER_DEGENERATE", _)) => {}
+        Err((_, message)) => return Err(format!("{}: {message}", col.name)),
     }
     let source: Vec<_> = pts
         .iter()
@@ -88,18 +73,15 @@ fn collider_in_centimetres(col: &CompiledCollider) -> Result<UsdColliderGeometry
             col.name
         )
     })?;
+    let vertices_m: Vec<_> = vertices.iter().map(|&p| p * 0.01).collect();
+    verify_hull_geometry(&vertices_m, &triangles)
+        .map_err(|(_, message)| format!("{}: {message}", col.name))?;
     let points: Vec<_> = vertices.into_iter().map(Vec3::to_f32_array).collect();
     let indices: Vec<_> = triangles
         .into_iter()
         .flatten()
         .map(|index| index as u32)
         .collect();
-    if !valid(&points, &indices, 0.01) {
-        return Err(format!(
-            "{}: rebuilt USD hull failed convexity validation",
-            col.name
-        ));
-    }
     Ok(UsdColliderGeometry {
         points,
         indices: Cow::Owned(indices),
@@ -197,13 +179,6 @@ fn sanitize_prim_name(s: &str) -> String {
         trimmed.to_string()
     }
 }
-
-// ============================================================================
-// ============================================================================
-
-// ============================================================================
-// Tier 1: Core OpenUSD Render Mesh, Materials, GeomSubsets & Physics Colliders
-// ============================================================================
 
 fn emit_lod_mesh(
     buf: &mut String,
@@ -379,129 +354,8 @@ fn emit_lod_mesh(
     buf.push_str(&format!("{indent}}}\n"));
 }
 
-fn check_finite<const N: usize>(data: &[[f32; N]], label: &str) -> Result<(), String> {
-    for (i, v) in data.iter().enumerate() {
-        if v.iter().any(|x| !x.is_finite()) {
-            return Err(format!("{label} has non-finite value at index {i}"));
-        }
-    }
-    Ok(())
-}
-
-fn validate_usda_asset(asset: &CompiledAsset) -> Result<(), String> {
-    if asset.lods.is_empty() {
-        return Err("CompiledAsset has no LODs".into());
-    }
-    if asset.materials.is_empty() {
-        return Err("CompiledAsset has no materials".into());
-    }
-    for (mi, m) in asset.materials.iter().enumerate() {
-        if !m.is_finite() {
-            return Err(format!(
-                "USDA material {mi} ({}) has non-finite parameter",
-                m.name
-            ));
-        }
-    }
-    for (ci, col) in asset.colliders.iter().enumerate() {
-        if col.positions.is_empty() || col.indices.is_empty() {
-            return Err(format!("USDA collider {ci} ({}) is empty", col.name));
-        }
-        if col.indices.len() % 3 != 0 {
-            return Err(format!(
-                "USDA collider {ci} ({}) indices not multiple of 3",
-                col.name
-            ));
-        }
-        if col
-            .indices
-            .iter()
-            .any(|&ix| (ix as usize) >= col.positions.len())
-        {
-            return Err(format!(
-                "USDA collider {ci} ({}) has out-of-bounds index",
-                col.name
-            ));
-        }
-        check_finite(
-            &col.positions,
-            &format!("USDA collider {ci} ({})", col.name),
-        )?;
-    }
-    for lod in &asset.lods {
-        if lod.primitives.is_empty() {
-            return Err(format!("USDA LOD{} has no primitives", lod.level));
-        }
-        let expect_uv1 = lod.primitives[0].uv1.is_some();
-        let mut seen_mats = BTreeSet::new();
-        for (pi, p) in lod.primitives.iter().enumerate() {
-            if (p.mat_id as usize) >= asset.materials.len() {
-                return Err(format!(
-                    "USDA LOD{} primitive {pi} references out-of-bounds material {} >= {}",
-                    lod.level,
-                    p.mat_id,
-                    asset.materials.len()
-                ));
-            }
-            if !seen_mats.insert(p.mat_id) {
-                return Err(format!(
-                    "USDA LOD{} has duplicate mat_id {}",
-                    lod.level, p.mat_id
-                ));
-            }
-            if p.positions.is_empty() || p.indices.is_empty() {
-                return Err(format!("USDA LOD{} primitive {pi} is empty", lod.level));
-            }
-            if p.indices.len() % 3 != 0 {
-                return Err(format!(
-                    "USDA LOD{} primitive {pi} indices not multiple of 3",
-                    lod.level
-                ));
-            }
-            let nv = p.positions.len();
-            if p.normals.len() != nv || p.uv0.len() != nv {
-                return Err(format!(
-                    "USDA LOD{} primitive {pi} attribute length mismatch",
-                    lod.level
-                ));
-            }
-            if p.uv1.is_some() != expect_uv1 {
-                return Err(format!(
-                    "USDA LOD{} primitive {pi} has inconsistent UV1 presence",
-                    lod.level
-                ));
-            }
-            if p.uv1.as_ref().is_some_and(|u| u.len() != nv) {
-                return Err(format!(
-                    "USDA LOD{} primitive {pi} optional attribute length mismatch",
-                    lod.level
-                ));
-            }
-            if p.indices.iter().any(|&ix| (ix as usize) >= nv) {
-                return Err(format!(
-                    "USDA LOD{} primitive {pi} has out-of-bounds index",
-                    lod.level
-                ));
-            }
-            check_finite(
-                &p.positions,
-                &format!("USDA LOD{} primitive {pi} positions", lod.level),
-            )?;
-            check_finite(
-                &p.normals,
-                &format!("USDA LOD{} primitive {pi} normals", lod.level),
-            )?;
-            check_finite(&p.uv0, &format!("USDA LOD{} primitive {pi} uv0", lod.level))?;
-            if let Some(ref u1) = p.uv1 {
-                check_finite(u1, &format!("USDA LOD{} primitive {pi} uv1", lod.level))?;
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn emit_usda_string(asset: &CompiledAsset) -> Result<String, String> {
-    validate_usda_asset(asset)?;
+    let lod0 = asset.lods.first().ok_or("CompiledAsset has no LODs")?;
     let root_name = sanitize_prim_name(&asset.name);
     let mut buf = String::with_capacity(64 * 1024);
     let has_multi_lod = asset.lods.len() > 1;
@@ -649,14 +503,7 @@ pub fn emit_usda_string(asset: &CompiledAsset) -> Result<String, String> {
         buf.push_str("    }\n");
     } else {
         let mesh_name = single_lod_mesh_name.as_deref().unwrap_or(&root_name);
-        emit_lod_mesh(
-            &mut buf,
-            "    ",
-            mesh_name,
-            asset,
-            &asset.lods[0],
-            &mat_prims,
-        );
+        emit_lod_mesh(&mut buf, "    ", mesh_name, asset, lod0, &mat_prims);
     }
 
     buf.push_str("}\n");

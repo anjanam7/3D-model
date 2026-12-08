@@ -4,9 +4,7 @@ use sculta_core::math::Vec3;
 use sculta_core::mesh::{Face, PolyMesh};
 use sculta_core::primitives::{make_box, make_cylinder, make_gear, make_sphere, make_torus};
 use sculta_core::units::Unit;
-use sculta_ue::collision::{
-    build_colliders, quickhull_3d, verify_closed_outward_convex_hull_zup, verify_compiled_collider,
-};
+use sculta_ue::collision::{build_colliders, quickhull_3d, verify_hull_geometry};
 use sculta_ue::{ColliderKind, CollisionConfig, CollisionMode, CompiledCollider};
 
 fn append_mesh(dst: &mut PolyMesh, src: &PolyMesh) {
@@ -21,6 +19,20 @@ fn append_mesh(dst: &mut PolyMesh, src: &PolyMesh) {
         nf.mat_id = f.mat_id;
         dst.faces.push(nf);
     }
+}
+
+fn assert_hull(collider: &CompiledCollider) {
+    let positions: Vec<_> = collider
+        .positions
+        .iter()
+        .map(|p| Vec3::from_array(p.map(f64::from)))
+        .collect();
+    let triangles: Vec<_> = collider
+        .indices
+        .chunks_exact(3)
+        .map(|t| [t[0] as usize, t[1] as usize, t[2] as usize])
+        .collect();
+    verify_hull_geometry(&positions, &triangles).expect("a closed outward convex collider");
 }
 
 fn make_grid_boxes(nx: usize, ny: usize) -> PolyMesh {
@@ -41,7 +53,6 @@ fn make_grid_boxes(nx: usize, ny: usize) -> PolyMesh {
 fn default_collision_config_matches_chaos_contract() {
     let cfg = CollisionConfig::default();
     assert_eq!(cfg.mode, CollisionMode::Auto);
-    assert!(cfg.enabled);
     assert_eq!(cfg.max_hulls, 32);
     assert_eq!(cfg.max_hull_verts, 16);
 }
@@ -51,11 +62,9 @@ fn explicit_modes_are_honored() {
     let cube = make_box(1.0, 1.0, 1.0, 0);
     let cyl = make_cylinder(1.0, 2.0, 48, 1);
 
-    // None disables collision even when enabled=true and decompose=true
     let mut diags = Vec::new();
     let none_cfg = CollisionConfig {
         mode: CollisionMode::None,
-        enabled: true,
         ..Default::default()
     };
     let none_cols = build_colliders(&cyl, "SM_Cyl", Unit::Meter, &none_cfg, &mut diags).unwrap();
@@ -70,7 +79,7 @@ fn explicit_modes_are_honored() {
     assert_eq!(box_cols.len(), 1);
     assert_eq!(box_cols[0].kind, ColliderKind::BoxUbx);
     assert!(box_cols[0].name.starts_with("UBX_"));
-    verify_compiled_collider(&box_cols[0]).unwrap();
+    assert_hull(&box_cols[0]);
 
     // Hull always emits UCX_ even on axis-aligned cube
     let hull_cfg = CollisionConfig {
@@ -81,7 +90,7 @@ fn explicit_modes_are_honored() {
     assert_eq!(hull_cols.len(), 1);
     assert_eq!(hull_cols[0].kind, ColliderKind::ConvexUcx);
     assert!(hull_cols[0].name.starts_with("UCX_"));
-    verify_compiled_collider(&hull_cols[0]).unwrap();
+    assert_hull(&hull_cols[0]);
 
     // Auto emits UBX_ on axis-aligned cube and capped <= 16-vert UCX_ on 48-seg cylinder
     let auto_cfg = CollisionConfig::default();
@@ -97,7 +106,7 @@ fn explicit_modes_are_honored() {
         "expected default max_hull_verts <= 16, got {}",
         auto_cyl[0].positions.len()
     );
-    verify_compiled_collider(&auto_cyl[0]).unwrap();
+    assert_hull(&auto_cyl[0]);
 }
 
 #[test]
@@ -129,7 +138,7 @@ fn global_max_hulls_budget_is_enforced_and_rejects_coverage_loss() {
     let ok8 = build_colliders(&boxes_8, "SM_Grid8", Unit::Meter, &mobile_cfg, &mut diags).unwrap();
     assert_eq!(ok8.len(), 8);
     for c in &ok8 {
-        verify_compiled_collider(c).unwrap();
+        assert_hull(c);
     }
 
     // max_hulls=0 or max_hull_verts<4 must fail cleanly rather than dropping coverage
@@ -164,7 +173,7 @@ fn vertex_cap_is_strictly_honored_even_for_small_caps_and_rotated_boxes() {
             "cap={cap} exceeded: got {}",
             cols[0].positions.len()
         );
-        verify_compiled_collider(&cols[0]).unwrap();
+        assert_hull(&cols[0]);
     }
 
     // Rotated box with max_hull_verts = 6 in Auto mode must NOT emit an 8-vertex OBB
@@ -183,7 +192,7 @@ fn vertex_cap_is_strictly_honored_even_for_small_caps_and_rotated_boxes() {
         "rotated box exceeded max_hull_verts=6: got {}",
         rcols[0].positions.len()
     );
-    verify_compiled_collider(&rcols[0]).unwrap();
+    assert_hull(&rcols[0]);
 }
 
 #[test]
@@ -192,7 +201,7 @@ fn quickhull_produces_true_closed_outward_convex_hulls_at_varied_scales() {
         let mut cyl = make_cylinder(0.5 * scale, 1.2 * scale, 32, 0);
         cyl.translate(Vec3::new(0.3 * scale, -0.2 * scale, 0.1 * scale));
         let (hv, ht) = quickhull_3d(&cyl.verts).expect("quickhull should succeed");
-        verify_closed_outward_convex_hull_zup(&hv, &ht).unwrap();
+        verify_hull_geometry(&hv, &ht).unwrap();
     }
 }
 
@@ -200,19 +209,19 @@ fn quickhull_produces_true_closed_outward_convex_hulls_at_varied_scales() {
 fn hull_verifier_rejects_inverted_open_and_nonconvex_meshes() {
     let cube = make_box(1.0, 1.0, 1.0, 0);
     let (verts, tris) = quickhull_3d(&cube.verts).unwrap();
-    verify_closed_outward_convex_hull_zup(&verts, &tris).unwrap();
+    verify_hull_geometry(&verts, &tris).unwrap();
 
     // Inverted winding
     let flipped: Vec<[usize; 3]> = tris.iter().map(|&[a, b, c]| [a, c, b]).collect();
-    assert!(verify_closed_outward_convex_hull_zup(&verts, &flipped).is_err());
+    assert!(verify_hull_geometry(&verts, &flipped).is_err());
 
     // Open boundary (drop 1 triangle)
-    assert!(verify_closed_outward_convex_hull_zup(&verts, &tris[1..]).is_err());
+    assert!(verify_hull_geometry(&verts, &tris[1..]).is_err());
 
     // Non-convex dent (push vertex 0 inward toward center)
     let mut dented = verts;
     dented[0] = dented[0] * 0.2;
-    assert!(verify_closed_outward_convex_hull_zup(&dented, &tris).is_err());
+    assert!(verify_hull_geometry(&dented, &tris).is_err());
 }
 
 fn zup_to_yup(v: Vec3) -> Vec3 {
@@ -308,7 +317,7 @@ fn conservative_bounded_hulls_contain_source_points_and_preserve_true_concavity(
                 "{name} cap={cap}: got {} verts",
                 col.positions.len()
             );
-            verify_compiled_collider(col).unwrap();
+            assert_hull(col);
 
             // 1. Never silently shrinks below uncapped hull or source mesh volume
             let cvol = collider_volume(col);

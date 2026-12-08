@@ -1,3 +1,7 @@
+#[expect(dead_code, reason = "Integration tests share different subsets of the fixtures")]
+mod common;
+
+use common::{compiled_fixture, FLANGE_SCRIPT};
 use sculta_core::math::Vec3;
 use sculta_core::mesh::PolyMesh;
 use sculta_core::units::Unit;
@@ -9,22 +13,9 @@ use sculta_ue::tangent::{compute_tangents, TriCornerInput};
 use sculta_ue::usda::emit_usda_string;
 use sculta_ue::verify::{verify_glb_bytes, verify_usda_str};
 use sculta_ue::{
-    ColliderKind, CompiledAsset, CompiledCollider, CompiledLod, CompiledMaterial,
-    CompiledPrimitive, ExportProfile, PivotMode, UeExportConfig, UvMode,
+    ColliderKind, CollisionMode, CompiledAsset, CompiledLod, CompiledMaterial, CompiledPrimitive,
+    ExportProfile, PivotMode, UeExportConfig, UvMode,
 };
-
-const FLANGE_SCRIPT: &str = r#"
-units("mm")
-body = box(120, 80, 20, z0=0)
-  | bevel(vertical, 8, segs=3)
-  | cut(cyl(14, 40))
-  | cut(cyl(6, 40), at=[(-42,-24,0), (-42,24,0), (42,-24,0), (42,24,0)])
-  | mat("brushed_steel", color=(0.55, 0.65, 0.78), metallic=0.88, roughness=0.28)
-collar = cyl(24, 16, z0=18)
-  | cut(cyl(14, 30))
-  | mat("brass_trim", color=(0.82, 0.64, 0.25), metallic=0.92, roughness=0.22)
-flange = body | add(collar)
-"#;
 
 #[test]
 fn deterministic_glb_and_usda_output() {
@@ -290,37 +281,37 @@ fn malformed_glb_never_panics_and_reports_errors() {
 
 #[test]
 fn uv1_checker_catches_coincident_triangles_and_allows_shared_edges() {
-    let mk_asset = |uv1_tris: Vec<[f32; 2]>| CompiledAsset {
-        name: "SM_Test".into(),
-        materials: vec![CompiledMaterial {
-            name: "default".into(),
-            color: [0.8, 0.8, 0.8, 1.0],
-            metallic: 0.0,
-            roughness: 0.5,
-            ..Default::default()
-        }],
-        lods: vec![CompiledLod {
-            level: 0,
-            primitives: vec![CompiledPrimitive {
-                mat_id: 0,
-                positions: vec![
-                    [0.0, 0.0, 0.0],
-                    [1.0, 0.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                    [1.0, 0.0, 0.0],
-                    [1.0, 1.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                ],
-                normals: vec![[0.0, 0.0, 1.0]; 6],
-                tangents: None,
-                uv0: vec![[0.0, 0.0]; 6],
-                uv1: Some(uv1_tris),
-                indices: vec![0, 1, 2, 3, 4, 5],
+    let mk_asset = |uv1_tris: Vec<[f32; 2]>| {
+        compiled_fixture(
+            "SM_Test",
+            vec![CompiledMaterial {
+                name: "default".into(),
+                color: [0.8, 0.8, 0.8, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+                ..Default::default()
             }],
-        }],
-        colliders: Vec::new(),
-
-        diagnostics: Vec::new(),
+            vec![CompiledLod {
+                level: 0,
+                primitives: vec![CompiledPrimitive {
+                    mat_id: 0,
+                    positions: vec![
+                        [0.0, 0.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0],
+                        [1.0, 0.0, 0.0],
+                        [1.0, 1.0, 0.0],
+                        [0.0, 1.0, 0.0],
+                    ],
+                    normals: vec![[0.0, 0.0, 1.0]; 6],
+                    tangents: None,
+                    uv0: vec![[0.0, 0.0]; 6],
+                    uv1: Some(uv1_tris),
+                    indices: vec![0, 1, 2, 3, 4, 5],
+                }],
+            }],
+            Vec::new(),
+        )
     };
 
     // Shared edge quad: zero overlap
@@ -392,16 +383,16 @@ fn glb_u16_boundary_and_u32_fallback_prevent_0xffff_restart() {
         positions[1] = [1.0, 0.0, 0.0];
         positions[2] = [0.0, 1.0, 0.0];
         positions[n - 1] = [0.0, 0.0, 1.0];
-        CompiledAsset {
-            name: "SM_Big".into(),
-            materials: vec![CompiledMaterial {
+        compiled_fixture(
+            "SM_Big",
+            vec![CompiledMaterial {
                 name: "m".into(),
                 color: [0.5, 0.5, 0.5, 1.0],
                 metallic: 0.0,
                 roughness: 0.5,
                 ..Default::default()
             }],
-            lods: vec![CompiledLod {
+            vec![CompiledLod {
                 level: 0,
                 primitives: vec![CompiledPrimitive {
                     mat_id: 0,
@@ -413,10 +404,8 @@ fn glb_u16_boundary_and_u32_fallback_prevent_0xffff_restart() {
                     indices: vec![0, 2, 1, 0, 1, max_idx, 1, 2, max_idx, 2, 0, max_idx],
                 }],
             }],
-            colliders: Vec::new(),
-
-            diagnostics: Vec::new(),
-        }
+            Vec::new(),
+        )
     };
 
     let index_type = |bytes: &[u8]| {
@@ -547,7 +536,7 @@ fn large_box_uv_and_collinear_concave_ngon() {
         );
     }
     let mut cfg = UeExportConfig::for_profile("Ngon", ExportProfile::Nanite);
-    cfg.collision.enabled = false;
+    cfg.collision.mode = CollisionMode::None;
     let a = compile_mesh(&m, Unit::Meter, &cfg).unwrap();
     let rep = verify_glb_bytes(&emit_glb_bytes(&a, 0, false).unwrap());
     assert!(rep.ok, "concave n-gon GLB failed: {:?}", rep.diagnostics);
@@ -702,9 +691,9 @@ fn verify_glb_catches_cross_material_uv1_overlap() {
         uv1: Some(vec![[0.1, 0.1], [0.8, 0.1], [0.1, 0.8]]),
         indices: vec![0, 1, 2],
     };
-    let asset = CompiledAsset {
-        name: "SM_OverlapTest".into(),
-        materials: vec![
+    let asset = compiled_fixture(
+        "SM_OverlapTest",
+        vec![
             CompiledMaterial {
                 name: "mat_a".into(),
                 color: [0.5, 0.5, 0.5, 1.0],
@@ -720,14 +709,12 @@ fn verify_glb_catches_cross_material_uv1_overlap() {
                 ..Default::default()
             },
         ],
-        lods: vec![CompiledLod {
+        vec![CompiledLod {
             level: 0,
             primitives: vec![prim0, prim1],
         }],
-        colliders: Vec::new(),
-
-        diagnostics: Vec::new(),
-    };
+        Vec::new(),
+    );
     let glb = emit_glb_bytes(&asset, 0, false).unwrap();
     let rep = verify_glb_bytes(&glb);
     assert!(
@@ -735,138 +722,4 @@ fn verify_glb_catches_cross_material_uv1_overlap() {
         "expected UV1_OVERLAP across material primitives, got {:?}",
         rep.diagnostics
     );
-}
-
-#[test]
-fn emitters_and_validator_reject_inconsistent_ir() {
-    // 1. Out-of-range mat_id in PolyMesh must error in compile_mesh
-    let mut bad_mesh = PolyMesh::new();
-    let a = bad_mesh.add_vert(Vec3::new(0.0, 0.0, 0.0));
-    let b = bad_mesh.add_vert(Vec3::new(1.0, 0.0, 0.0));
-    let c = bad_mesh.add_vert(Vec3::new(0.0, 1.0, 0.0));
-    let fi = bad_mesh.add_face([a, b, c].as_slice(), 0, None);
-    bad_mesh.faces[fi].mat_id = 5;
-    bad_mesh.materials.push(sculta_core::Material::default());
-    let cfg = UeExportConfig::for_profile("BadMat", ExportProfile::Nanite);
-    assert!(compile_mesh(&bad_mesh, Unit::Meter, &cfg).is_err());
-
-    // A closed solid supplies the baseline for the invalid IR mutations below.
-    let base_cfg = UeExportConfig::for_profile("Materials", ExportProfile::Classic);
-    let base_prim = compile_mesh(
-        &sculta_core::primitives::make_box(1.0, 1.0, 1.0, 0),
-        Unit::Meter,
-        &base_cfg,
-    )
-    .unwrap()
-    .lods
-    .remove(0)
-    .primitives
-    .remove(0);
-    let base_asset = CompiledAsset {
-        name: "Materials".into(),
-        materials: vec![CompiledMaterial {
-            name: "steel".into(),
-            color: [0.5, 0.5, 0.5, 1.0],
-            metallic: 0.9,
-            roughness: 0.3,
-            ..Default::default()
-        }],
-        lods: vec![CompiledLod {
-            level: 0,
-            primitives: vec![base_prim.clone()],
-        }],
-        colliders: vec![CompiledCollider {
-            name: "UBX_Materials_00".into(),
-            kind: ColliderKind::BoxUbx,
-            positions: vec![
-                [-0.5, 0.0, -0.5],
-                [0.5, 0.0, -0.5],
-                [0.5, 0.0, 0.5],
-                [-0.5, 0.0, 0.5],
-                [-0.5, 1.0, -0.5],
-                [0.5, 1.0, -0.5],
-                [0.5, 1.0, 0.5],
-                [-0.5, 1.0, 0.5],
-            ],
-            indices: vec![
-                0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 5, 1, 0, 4, 5, 1, 6, 2, 1, 5, 6, 2, 7, 3, 2,
-                6, 7, 3, 4, 0, 3, 7, 4,
-            ],
-            concavity: 0.0,
-        }],
-
-        diagnostics: Vec::new(),
-    };
-
-    // Single-LOD name "Materials" must deduplicate against def Scope "Materials" in USDA
-    let usda_mats = emit_usda_string(&base_asset).unwrap();
-    assert!(
-        usda_mats.contains("def Mesh \"Materials_01\""),
-        "expected unique sibling def Mesh \"Materials_01\", got:\n{usda_mats}"
-    );
-    let urep = verify_usda_str(&usda_mats);
-    assert!(
-        urep.ok,
-        "Materials_01 USDA failed verify: {:?}",
-        urep.diagnostics
-    );
-
-    // Empty materials rejected
-    let mut no_mats = base_asset.clone();
-    no_mats.materials.clear();
-    assert!(emit_glb_bytes(&no_mats, 0, false).is_err());
-    assert!(emit_usda_string(&no_mats).is_err());
-
-    // OOB prim.mat_id rejected
-    let mut oob_mat = base_asset.clone();
-    oob_mat.lods[0].primitives[0].mat_id = 3;
-    assert!(emit_glb_bytes(&oob_mat, 0, false).is_err());
-    assert!(emit_usda_string(&oob_mat).is_err());
-
-    // Missing requested LOD rejected
-    assert!(emit_glb_bytes(&base_asset, 7, false).is_err());
-
-    // Empty collider rejected
-    let mut empty_col = base_asset.clone();
-    empty_col.colliders[0].positions.clear();
-    assert!(emit_glb_bytes(&empty_col, 0, true).is_err());
-    assert!(emit_usda_string(&empty_col).is_err());
-
-    // Inconsistent UV1 presence across primitives in one LOD rejected
-    let mut mixed_uv1 = base_asset.clone();
-    mixed_uv1.materials.push(CompiledMaterial {
-        name: "brass".into(),
-        color: [0.8, 0.6, 0.2, 1.0],
-        metallic: 0.9,
-        roughness: 0.2,
-        ..Default::default()
-    });
-    let mut second_prim = base_prim;
-    second_prim.mat_id = 1;
-    second_prim.uv1 = None;
-    mixed_uv1.lods[0].primitives.push(second_prim);
-    assert!(emit_glb_bytes(&mixed_uv1, 0, false).is_err());
-    assert!(emit_usda_string(&mixed_uv1).is_err());
-
-    // OOB render primitive index rejected by emit_glb_bytes directly
-    let mut oob_idx = base_asset;
-    oob_idx.lods[0].primitives[0].indices[2] = 99;
-    assert!(emit_glb_bytes(&oob_idx, 0, false).is_err());
-
-    // Empty material table with non-zero face.mat_id rejected by validate_mesh_inputs
-    let mut no_mats_bad_id = PolyMesh::new();
-    let v0 = no_mats_bad_id.add_vert(Vec3::new(0.0, 0.0, 0.0));
-    let v1 = no_mats_bad_id.add_vert(Vec3::new(1.0, 0.0, 0.0));
-    let v2 = no_mats_bad_id.add_vert(Vec3::new(0.0, 1.0, 0.0));
-    let fidx = no_mats_bad_id.add_face([v0, v1, v2].as_slice(), 0, None);
-    no_mats_bad_id.faces[fidx].mat_id = 1;
-    assert!(compile_mesh(&no_mats_bad_id, Unit::Meter, &cfg).is_err());
-
-    // Sub-quantization sliver (< 5e-6m edge, > 1e-24 area_sq) collapses cleanly without [v,v,w] triples
-    let mut sliver = PolyMesh::new();
-    let s0 = sliver.add_vert(Vec3::new(0.0, 0.0, 0.0));
-    let s1 = sliver.add_vert(Vec3::new(1.0, 0.0, 0.0));
-    let s2 = sliver.add_vert(Vec3::new(1.0, 1e-6, 0.0));
-    sliver.add_face([s0, s1, s2].as_slice(), 0, None);
-    assert!(compile_mesh(&sliver, Unit::Meter, &cfg).is_err());
 }

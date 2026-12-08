@@ -46,26 +46,6 @@ pub fn quant_dir_key(n: [f32; 3]) -> [i32; 3] {
 }
 
 #[inline]
-pub fn oct_encode_snorm16(n: [f32; 3]) -> [i16; 2] {
-    let sum = n[0].abs() + n[1].abs() + n[2].abs();
-    let (mut x, mut y) = if sum > 1e-8 {
-        (n[0] / sum, n[1] / sum)
-    } else {
-        (0.0, 0.0)
-    };
-    if n[2] < 0.0 {
-        let ox = x;
-        let oy = y;
-        x = (1.0 - oy.abs()) * if ox >= 0.0 { 1.0 } else { -1.0 };
-        y = (1.0 - ox.abs()) * if oy >= 0.0 { 1.0 } else { -1.0 };
-    }
-    [
-        (x.clamp(-1.0, 1.0) * 32767.0).round() as i16,
-        (y.clamp(-1.0, 1.0) * 32767.0).round() as i16,
-    ]
-}
-
-#[inline]
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f64; 3] {
     [
         (a[0] - b[0]) as f64,

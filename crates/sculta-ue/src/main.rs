@@ -250,14 +250,10 @@ fn collect_asset(
     files: &mut Vec<AssetFile>,
 ) -> Result<(), String> {
     let mut asset_files = Vec::new();
-    let mut file_diagnostics = Vec::new();
     for path in paths {
-        let output = prepare_asset(asset, path, ea.split_lods, &ea.verify)?;
-        file_diagnostics.extend(output.report.diagnostics);
-        asset_files.extend(output.files);
+        asset_files.extend(prepare_asset(asset, path, ea.split_lods)?);
     }
-    let mut entry = ManifestAsset::new(part, asset, ea.cfg.pivot, &asset_files, base)?;
-    entry.diagnostics.extend(file_diagnostics);
+    let entry = ManifestAsset::new(part, asset, ea.cfg.pivot, &asset_files, base, &ea.verify)?;
     if !ea.json {
         for d in &entry.diagnostics {
             eprintln!("[{:?} {}] {}", d.level, d.code, d.message);

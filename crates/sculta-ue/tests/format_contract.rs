@@ -1,3 +1,10 @@
+#[expect(
+    dead_code,
+    reason = "Integration tests share different subsets of the fixtures"
+)]
+mod common;
+
+use common::{compiled_fixture, rebuild_glb_bytes};
 use sculta_ue::glb::emit_glb_bytes;
 use sculta_ue::usda::emit_usda_string;
 use sculta_ue::verify::{
@@ -163,9 +170,9 @@ fn make_sample_asset(alpha: f32, multi_lod: bool, with_uv1: bool) -> CompiledAss
             primitives: vec![make_box_render_prim(0, 0.0, 0.0, with_uv1)],
         });
     }
-    CompiledAsset {
-        name: "SM_ContractBox".into(),
-        materials: vec![CompiledMaterial {
+    compiled_fixture(
+        "SM_ContractBox",
+        vec![CompiledMaterial {
             name: "glass_or_steel".into(),
             color: [0.3, 0.5, 0.7, alpha],
             metallic: 0.1,
@@ -173,16 +180,14 @@ fn make_sample_asset(alpha: f32, multi_lod: bool, with_uv1: bool) -> CompiledAss
             ..Default::default()
         }],
         lods,
-        colliders: vec![CompiledCollider {
+        vec![CompiledCollider {
             name: "UBX_SM_ContractBox_00".into(),
             kind: ColliderKind::BoxUbx,
             positions: cpos,
             indices: cind,
             concavity: 0.0,
         }],
-
-        diagnostics: Vec::new(),
-    }
+    )
 }
 
 #[test]
@@ -527,13 +532,38 @@ fn verifier_options_enforce_policies_hulls_grid_and_budgets() {
         .any(|d| d.code == "MATERIAL_BUDGET"));
 }
 
+fn overwrite_collider_array(usda: &mut String, name: &str, values: &str) {
+    let collider = usda
+        .find("def Mesh \"Collision_00\"")
+        .expect("fixture collider");
+    let marker = format!("{name} = [");
+    let start = collider
+        + usda[collider..]
+            .find(&marker)
+            .expect("fixture collider array")
+        + marker.len();
+    let end = start + usda[start..].find(']').expect("fixture array end");
+    usda.replace_range(start..end, values);
+}
+
 #[test]
 fn glb_and_usda_reject_open_and_inward_colliders() {
     let mut bad_col_asset = make_sample_asset(1.0, false, true);
     // Drop 2 triangles from the box collider -> open shell!
     bad_col_asset.colliders[0].indices.truncate(30);
     let glb_open = emit_glb_bytes(&bad_col_asset, 0, true).unwrap();
-    let usda_open = emit_usda_string(&bad_col_asset).unwrap();
+    let mut usda_open = emit_usda_string(&make_sample_asset(1.0, false, true)).unwrap();
+    overwrite_collider_array(&mut usda_open, "faceVertexCounts", &["3"; 10].join(", "));
+    overwrite_collider_array(
+        &mut usda_open,
+        "faceVertexIndices",
+        &bad_col_asset.colliders[0]
+            .indices
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
     assert!(verify_glb_bytes(&glb_open)
         .diagnostics
         .iter()
@@ -549,7 +579,17 @@ fn glb_and_usda_reject_open_and_inward_colliders() {
         tri.swap(1, 2);
     }
     let glb_flip = emit_glb_bytes(&flipped_asset, 0, true).unwrap();
-    let usda_flip = emit_usda_string(&flipped_asset).unwrap();
+    let mut usda_flip = emit_usda_string(&make_sample_asset(1.0, false, true)).unwrap();
+    overwrite_collider_array(
+        &mut usda_flip,
+        "faceVertexIndices",
+        &flipped_asset.colliders[0]
+            .indices
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
     assert!(verify_glb_bytes(&glb_flip)
         .diagnostics
         .iter()
@@ -572,9 +612,9 @@ fn emitted_usda_passes_system_usdchecker_when_installed() {
 
     // Multi-LOD, multi-material, translucent alpha, UV1, vertex masks, sockets, and colliders
     let (cpos, cind) = box_verts_and_indices(1.0, 0.5, 0.5, 0.0);
-    let asset = CompiledAsset {
-        name: "SM_UsdCheckerKit".into(),
-        materials: vec![
+    let asset = compiled_fixture(
+        "SM_UsdCheckerKit",
+        vec![
             CompiledMaterial {
                 name: "M_Steel".into(),
                 color: [0.55, 0.65, 0.78, 1.0],
@@ -590,7 +630,7 @@ fn emitted_usda_passes_system_usdchecker_when_installed() {
                 ..Default::default()
             },
         ],
-        lods: vec![
+        vec![
             CompiledLod {
                 level: 0,
                 primitives: vec![
@@ -606,16 +646,14 @@ fn emitted_usda_passes_system_usdchecker_when_installed() {
                 ],
             },
         ],
-        colliders: vec![CompiledCollider {
+        vec![CompiledCollider {
             name: "UBX_SM_UsdCheckerKit_00".into(),
             kind: ColliderKind::BoxUbx,
             positions: cpos,
             indices: cind,
             concavity: 0.0,
         }],
-
-        diagnostics: Vec::new(),
-    };
+    );
 
     let usda = emit_usda_string(&asset).unwrap();
     let usda_path = work.join("multi.usda");
@@ -667,28 +705,9 @@ fn glb_and_usda_reject_bad_transforms_alpha_mode_and_nonconvex_hulls() {
     let mut gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
     let bin = &glb[20 + json_len + 8..];
 
-    let rebuild_glb = |g: &serde_json::Value| -> Vec<u8> {
-        let mut jb = serde_json::to_vec(g).unwrap();
-        while (jb.len() & 3) != 0 {
-            jb.push(b' ');
-        }
-        let total = (12 + 8 + jb.len() + 8 + bin.len()) as u32;
-        let mut out = Vec::new();
-        out.extend_from_slice(&0x46546C67u32.to_le_bytes());
-        out.extend_from_slice(&2u32.to_le_bytes());
-        out.extend_from_slice(&total.to_le_bytes());
-        out.extend_from_slice(&(jb.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
-        out.extend_from_slice(&jb);
-        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0x004E4942u32.to_le_bytes());
-        out.extend_from_slice(bin);
-        out
-    };
-
     // alphaMode: "OPAQUE" with alpha 0.5 -> GLB_ALPHA_MODE_MISMATCH
     gltf["materials"][0]["alphaMode"] = serde_json::json!("OPAQUE");
-    assert!(verify_glb_bytes(&rebuild_glb(&gltf))
+    assert!(verify_glb_bytes(&rebuild_glb_bytes(&gltf, bin))
         .diagnostics
         .iter()
         .any(|d| d.code == "GLB_ALPHA_MODE_MISMATCH"));
@@ -696,7 +715,7 @@ fn glb_and_usda_reject_bad_transforms_alpha_mode_and_nonconvex_hulls() {
 
     // Non-identity node scale -> GLB_NON_IDENTITY_SCALE
     gltf["nodes"][0]["scale"] = serde_json::json!([2.0, 1.0, 1.0]);
-    assert!(verify_glb_bytes(&rebuild_glb(&gltf))
+    assert!(verify_glb_bytes(&rebuild_glb_bytes(&gltf, bin))
         .diagnostics
         .iter()
         .any(|d| d.code == "GLB_NON_IDENTITY_SCALE"));
@@ -704,7 +723,7 @@ fn glb_and_usda_reject_bad_transforms_alpha_mode_and_nonconvex_hulls() {
 
     // Root non-zero translation -> GLB_ROOT_TRANSFORM
     gltf["nodes"][0]["translation"] = serde_json::json!([1.0, 0.0, 0.0]);
-    assert!(verify_glb_bytes(&rebuild_glb(&gltf))
+    assert!(verify_glb_bytes(&rebuild_glb_bytes(&gltf, bin))
         .diagnostics
         .iter()
         .any(|d| d.code == "GLB_ROOT_TRANSFORM"));
@@ -714,7 +733,13 @@ fn glb_and_usda_reject_bad_transforms_alpha_mode_and_nonconvex_hulls() {
     // Push vertex 4 inward toward center -> concave dimple!
     nonconvex_asset.colliders[0].positions[4] = [0.0, 0.5, 0.0];
     let glb_nc = emit_glb_bytes(&nonconvex_asset, 0, true).unwrap();
-    let usda_nc = emit_usda_string(&nonconvex_asset).unwrap();
+    let mut usda_nc = emit_usda_string(&make_sample_asset(1.0, false, true)).unwrap();
+    let points = nonconvex_asset.colliders[0]
+        .positions
+        .iter()
+        .map(|&[x, y, z]| format!("({}, {}, {})", x * 100.0, -z * 100.0, y * 100.0))
+        .collect::<Vec<_>>();
+    overwrite_collider_array(&mut usda_nc, "points", &points.join(", "));
     assert!(verify_glb_bytes(&glb_nc)
         .diagnostics
         .iter()
@@ -744,29 +769,6 @@ fn glb_and_usda_reject_bad_transforms_alpha_mode_and_nonconvex_hulls() {
         .diagnostics
         .iter()
         .any(|d| d.code == "USD_NON_IDENTITY_SCALE"));
-}
-
-fn rebuild_glb_bytes(gltf: &serde_json::Value, bin: &[u8]) -> Vec<u8> {
-    let mut jb = serde_json::to_vec(gltf).expect("serialize GLB test JSON");
-    while (jb.len() & 3) != 0 {
-        jb.push(b' ');
-    }
-    let mut bin_padded = bin.to_vec();
-    while (bin_padded.len() & 3) != 0 {
-        bin_padded.push(0);
-    }
-    let total = (12 + 8 + jb.len() + 8 + bin_padded.len()) as u32;
-    let mut out = Vec::new();
-    out.extend_from_slice(&0x46546C67u32.to_le_bytes());
-    out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&total.to_le_bytes());
-    out.extend_from_slice(&(jb.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
-    out.extend_from_slice(&jb);
-    out.extend_from_slice(&(bin_padded.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x004E4942u32.to_le_bytes());
-    out.extend_from_slice(&bin_padded);
-    out
 }
 
 #[test]
@@ -954,112 +956,4 @@ fn rep_open_ok(rep: &sculta_ue::verify::VerifyReport, expected_code: &str) -> bo
             .diagnostics
             .iter()
             .any(|d| d.code == expected_code && d.level == DiagLevel::Error)
-}
-
-#[test]
-fn glb_verifier_never_panics_on_arbitrary_offsets_counts_or_0xffff_indices() {
-    // 1. Huge json_len / bin_len near u32::MAX (must not overflow or panic)
-    let mut huge_json_len = vec![0u8; 28];
-    huge_json_len[0..4].copy_from_slice(&0x46546C67u32.to_le_bytes());
-    huge_json_len[4..8].copy_from_slice(&2u32.to_le_bytes());
-    huge_json_len[8..12].copy_from_slice(&28u32.to_le_bytes());
-    huge_json_len[12..16].copy_from_slice(&0xFFFF_FFFCu32.to_le_bytes());
-    huge_json_len[16..20].copy_from_slice(&0x4E4F534Au32.to_le_bytes());
-    assert!(!verify_glb_bytes(&huge_json_len).ok);
-
-    // 2. u16 0xFFFF primitive restart index on a 3-vertex render mesh (previously panicked!)
-    let mut bin_restart = Vec::new();
-    // 3 positions (36B) + 3 normals (36B) + 3 uv0 (24B) + 3 uv1 (24B) + 3 u16 indices (8B padded)
-    for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
-        for v in p {
-            bin_restart.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    for _ in 0..3 {
-        for v in [0.0f32, 0.0, 1.0] {
-            bin_restart.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    for uv in [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]] {
-        bin_restart.extend_from_slice(&uv[0].to_le_bytes());
-        bin_restart.extend_from_slice(&uv[1].to_le_bytes());
-    }
-    for uv in [[0.1f32, 0.1], [0.9, 0.1], [0.1, 0.9]] {
-        bin_restart.extend_from_slice(&uv[0].to_le_bytes());
-        bin_restart.extend_from_slice(&uv[1].to_le_bytes());
-    }
-    bin_restart.extend_from_slice(&0xFFFFu16.to_le_bytes());
-    bin_restart.extend_from_slice(&1u16.to_le_bytes());
-    bin_restart.extend_from_slice(&2u16.to_le_bytes());
-    bin_restart.extend_from_slice(&0u16.to_le_bytes());
-
-    let gltf_restart = serde_json::json!({
-        "asset": {"version": "2.0"},
-        "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0, "name": "M"}],
-        "buffers": [{"byteLength": bin_restart.len()}],
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
-            {"buffer": 0, "byteOffset": 36, "byteLength": 36},
-            {"buffer": 0, "byteOffset": 72, "byteLength": 24},
-            {"buffer": 0, "byteOffset": 96, "byteLength": 24},
-            {"buffer": 0, "byteOffset": 120, "byteLength": 6}
-        ],
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
-            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"},
-            {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC2"},
-            {"bufferView": 4, "componentType": 5123, "count": 3, "type": "SCALAR"}
-        ],
-        "meshes": [{
-            "name": "M",
-            "primitives": [{
-                "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TEXCOORD_1": 3},
-                "indices": 4
-            }]
-        }]
-    });
-    let rep_restart = verify_glb_bytes(&rebuild_glb_bytes(&gltf_restart, &bin_restart));
-    assert!(!rep_restart.ok);
-    assert!(rep_restart
-        .diagnostics
-        .iter()
-        .any(|d| d.code == "GLB_PRIMITIVE_RESTART"));
-    assert!(rep_restart
-        .diagnostics
-        .iter()
-        .any(|d| d.code == "GLB_IDX_OOB"));
-
-    // 3. Negative offsets, huge counts, non-integer attributes, and bin_len = u32::MAX
-    let gltf_garbage = serde_json::json!({
-        "asset": {"version": "2.0"},
-        "scene": -1,
-        "scenes": [{"nodes": [-1, 99]}],
-        "nodes": [{"mesh": -1, "scale": "bad", "children": ["nope"]}],
-        "buffers": [{"byteLength": u64::MAX}],
-        "bufferViews": [
-            {"buffer": 1, "byteOffset": -4, "byteLength": 0},
-            {"buffer": 0, "byteOffset": u64::MAX - 3, "byteLength": 16}
-        ],
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": u64::MAX, "type": "VEC3", "byteOffset": -8},
-            {"bufferView": 1, "componentType": 5123, "count": 1_000_000_000u64, "type": "SCALAR"}
-        ],
-        "meshes": [{
-            "name": "M",
-            "primitives": [{
-                "attributes": {"POSITION": 0, "NORMAL": -1, "TANGENT": "bad", "TEXCOORD_1": -2, "COLOR_0": {}},
-                "indices": 1,
-                "material": -1
-            }]
-        }]
-    });
-    let mut bad_bin_hdr = rebuild_glb_bytes(&gltf_garbage, &[0u8; 16]);
-    let json_len = u32::from_le_bytes(bad_bin_hdr[12..16].try_into().unwrap()) as usize;
-    let bin_hdr_off = 20 + json_len;
-    bad_bin_hdr[bin_hdr_off..bin_hdr_off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-    let rep_garbage = verify_glb_bytes(&bad_bin_hdr);
-    assert!(!rep_garbage.ok);
 }

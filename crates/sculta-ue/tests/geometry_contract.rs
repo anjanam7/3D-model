@@ -1,3 +1,8 @@
+#[expect(dead_code, reason = "Integration tests share different subsets of the fixtures")]
+mod common;
+
+use common::FLANGE_SCRIPT;
+use sculta_core::export::srgb_to_linear;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::{Material, PolyMesh};
 use sculta_core::primitives::make_box;
@@ -6,7 +11,6 @@ use sculta_core::Scene;
 use sculta_lang::{eval_script, Dialect};
 use sculta_ue::compile::{compile_mesh, compile_scene};
 use sculta_ue::glb::emit_glb_bytes;
-use sculta_ue::hygiene::srgb_to_linear;
 use sculta_ue::tangent::{compute_tangents, TriCornerInput};
 use sculta_ue::usda::emit_usda_string;
 use sculta_ue::verify::{verify_glb_with_options, verify_usda_with_options, VerifyOptions};
@@ -15,19 +19,6 @@ use sculta_ue::{
     UvMode,
 };
 use std::collections::BTreeMap;
-
-const FLANGE_SCRIPT: &str = r#"
-units("mm")
-body = box(120, 80, 20, z0=0)
-  | bevel(vertical, 8, segs=3)
-  | cut(cyl(14, 40))
-  | cut(cyl(6, 40), at=[(-42,-24,0), (-42,24,0), (42,-24,0), (42,24,0)])
-  | mat("brushed_steel", color=(0.55, 0.65, 0.78), metallic=0.88, roughness=0.28)
-collar = cyl(24, 16, z0=18)
-  | cut(cyl(14, 30))
-  | mat("brass_trim", color=(0.82, 0.64, 0.25), metallic=0.92, roughness=0.22)
-flange = body | add(collar)
-"#;
 
 /// Group triangles in a `CompiledLod` into connected UV1 charts and compute each chart's AABB.
 fn extract_uv1_chart_aabbs(lod: &CompiledLod) -> Vec<([f32; 2], [f32; 2])> {
@@ -176,7 +167,7 @@ fn lightmap_uv1_survives_many_charts_core_clamp_at_r64() {
     }
 
     let mut cfg = UeExportConfig::for_profile("ManyCharts", ExportProfile::Mobile);
-    cfg.collision.enabled = false;
+    cfg.collision.mode = CollisionMode::None;
     cfg.lods = vec![1.0];
     let asset = compile_mesh(&mesh, Unit::Meter, &cfg).unwrap();
     let aabbs = extract_uv1_chart_aabbs(&asset.lods[0]);
@@ -679,7 +670,7 @@ fn pivot_modes_and_configurable_name_prefix() {
     let bounds_yup = |pivot: PivotMode| -> ([f32; 3], [f32; 3]) {
         let mut cfg = UeExportConfig::for_profile("Wall", ExportProfile::Nanite);
         cfg.pivot = pivot;
-        cfg.collision.enabled = false;
+        cfg.collision.mode = CollisionMode::None;
         let a = compile_mesh(&b, Unit::Meter, &cfg).unwrap();
         let mut mn = [f32::INFINITY; 3];
         let mut mx = [f32::NEG_INFINITY; 3];
@@ -704,13 +695,11 @@ fn pivot_modes_and_configurable_name_prefix() {
     assert!(mn_c[1].abs() < 1e-4 && (mx_c[1] - 3.0).abs() < 1e-4);
     assert!((mn_c[2] + 4.0).abs() < 1e-4 && mx_c[2].abs() < 1e-4);
 
-    // Origin / Keep: preserve authored coordinates Z-up [2..4, 1..5, 3..6] -> Y-up [2..4, 3..6, -5..-1]
-    for mode in [PivotMode::Origin, PivotMode::Keep] {
-        let (mn_o, mx_o) = bounds_yup(mode);
-        assert!((mn_o[0] - 2.0).abs() < 1e-4 && (mx_o[0] - 4.0).abs() < 1e-4);
-        assert!((mn_o[1] - 3.0).abs() < 1e-4 && (mx_o[1] - 6.0).abs() < 1e-4);
-        assert!((mn_o[2] + 5.0).abs() < 1e-4 && (mx_o[2] + 1.0).abs() < 1e-4);
-    }
+    // Origin: preserve authored coordinates Z-up [2..4, 1..5, 3..6] -> Y-up [2..4, 3..6, -5..-1]
+    let (mn_o, mx_o) = bounds_yup(PivotMode::Origin);
+    assert!((mn_o[0] - 2.0).abs() < 1e-4 && (mx_o[0] - 4.0).abs() < 1e-4);
+    assert!((mn_o[1] - 3.0).abs() < 1e-4 && (mx_o[1] - 6.0).abs() < 1e-4);
+    assert!((mn_o[2] + 5.0).abs() < 1e-4 && (mx_o[2] + 1.0).abs() < 1e-4);
 
     // Name prefix policy
     let mut pcfg = UeExportConfig::for_profile("Wall_A_01", ExportProfile::Nanite);

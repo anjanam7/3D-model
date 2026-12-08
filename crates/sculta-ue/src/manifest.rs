@@ -1,5 +1,6 @@
+use crate::verify::{check_extent_and_grid_cm, check_studio_budgets, VerifyOptions};
 // Manifest space is Z-up centimetres, matching the authored USD files.
-use crate::{AssetFile, CompiledAsset, Diagnostic, ExportProfile, PivotMode};
+use crate::{AssetFile, CompiledAsset, DiagLevel, Diagnostic, ExportProfile, PivotMode};
 use serde::Serialize;
 use std::path::Path;
 use std::path::PathBuf;
@@ -184,7 +185,6 @@ pub struct ManifestAsset {
     pub materials: Vec<String>,
     pub colliders: usize,
     pub diagnostics: Vec<Diagnostic>,
-    pub verify_ok: bool,
 }
 
 #[derive(Serialize)]
@@ -214,6 +214,7 @@ impl ManifestAsset {
         pivot: PivotMode,
         source: &[AssetFile],
         base: &Path,
+        options: &VerifyOptions,
     ) -> Result<Self, String> {
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
@@ -244,23 +245,45 @@ impl ManifestAsset {
                 triangles: lod.primitives.iter().map(|p| p.indices.len() / 3).sum(),
             })
             .collect();
+        let size = std::array::from_fn(|axis| max[axis] - min[axis]);
+        let mut diagnostics = asset.diagnostics.clone();
+        let first_policy = diagnostics.len();
+        check_extent_and_grid_cm(
+            &asset.name,
+            size.map(|value| value as f32),
+            [min[0] as f32, min[1] as f32],
+            [size[0] as f32, size[1] as f32],
+            options,
+            &mut diagnostics,
+        );
+        check_studio_budgets(
+            asset.materials.len(),
+            asset.colliders.len(),
+            lod0.primitives
+                .iter()
+                .map(|primitive| primitive.indices.len() / 3)
+                .sum(),
+            options,
+            &mut diagnostics,
+        );
+        if let Some(failure) = diagnostics[first_policy..]
+            .iter()
+            .find(|diagnostic| diagnostic.level == DiagLevel::Error)
+        {
+            return Err(format!("[{}] {}", failure.code, failure.message));
+        }
         Ok(Self {
             part,
             asset: asset.name.clone(),
             file: primary.path.clone(),
             sha256: primary.sha256.clone(),
             pivot,
-            bounds_cm: Bounds {
-                min,
-                max,
-                size: std::array::from_fn(|i| max[i] - min[i]),
-            },
+            bounds_cm: Bounds { min, max, size },
             lods,
             files,
             materials: asset.materials.iter().map(|m| m.name.clone()).collect(),
             colliders: asset.colliders.len(),
-            diagnostics: asset.diagnostics.clone(),
-            verify_ok: true,
+            diagnostics,
         })
     }
 }

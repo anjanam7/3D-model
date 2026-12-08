@@ -11,14 +11,15 @@
 use crate::collision::build_colliders;
 use crate::hygiene::{
     aabb_vec3, canon_f32, compute_pivot_offset_zup, merge_parts_zup, normalize_asset_name,
-    shift_mesh_zup, srgb_rgba_to_linear, srgb_to_linear, triangulate_corners_safe,
-    validate_mesh_inputs, zup_to_yup_dir, zup_to_yup_pos,
+    shift_mesh_zup, triangulate_corners_safe, zup_to_yup_dir, zup_to_yup_pos,
 };
 use crate::tangent::{compute_tangents, quant_dir_key, TriCornerInput};
+use crate::verify::{uv_orient2d, uv_tri2d_strict_overlap};
 use crate::{
     CompiledAsset, CompiledLod, CompiledMaterial, CompiledPrimitive, DiagLevel, Diagnostic,
     ExportProfile, UeExportConfig, UvMode,
 };
+use sculta_core::export::{srgb_rgba_to_linear, srgb_to_linear};
 use sculta_core::export_opts::{effective_smoothing, ExportSettings};
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::math::Vec3;
@@ -71,11 +72,21 @@ pub fn compile_scene(scene: &Scene, cfg: &UeExportConfig) -> Result<CompiledAsse
         return Err("scene has no parts to compile".into());
     }
     if !cfg.merge_scene {
-        if let Some(name) = scene.last_part_name().or_else(|| names.last().map(String::as_str)) {
+        if let Some(name) = scene
+            .last_part_name()
+            .or_else(|| names.last().map(String::as_str))
+        {
             return compile_scene_part(scene, name, cfg);
         }
         let merged = scene.merged_scene_mesh().map_err(|e| e.to_string())?;
-        return compile_mesh_with_parts(&merged, scene.unit, cfg, &[], false, &scene.export_settings);
+        return compile_mesh_with_parts(
+            &merged,
+            scene.unit,
+            cfg,
+            &[],
+            false,
+            &scene.export_settings,
+        );
     }
     let mut parts: Vec<(&str, &Arc<PolyMesh>)> = Vec::with_capacity(names.len());
     for n in &names {
@@ -83,12 +94,24 @@ pub fn compile_scene(scene: &Scene, cfg: &UeExportConfig) -> Result<CompiledAsse
         parts.push((n.as_str(), m));
     }
     let normalize_parts = inst_count == 0 && parts.len() > 1;
+    if normalize_parts {
+        for &(_, part) in &parts {
+            validate_mesh_inputs(part)?;
+        }
+    }
     let merged = if inst_count == 0 {
         merge_parts_zup(&parts)?
     } else {
         scene.merged_scene_mesh().map_err(|e| e.to_string())?
     };
-    compile_mesh_with_parts(&merged, scene.unit, cfg, &parts, normalize_parts, &scene.export_settings)
+    compile_mesh_with_parts(
+        &merged,
+        scene.unit,
+        cfg,
+        &parts,
+        normalize_parts,
+        &scene.export_settings,
+    )
 }
 
 /// Compile a named part with the source scene's shading defaults.
@@ -115,6 +138,54 @@ pub fn compile_mesh(
     compile_mesh_with_parts(input, unit, cfg, &[], false, &ExportSettings::default())
 }
 
+/// Validate that a `PolyMesh` has finite vertex positions, finite UVs, finite material
+/// scalars, and in-bounds face vertex indices before compilation.
+fn validate_mesh_inputs(mesh: &PolyMesh) -> Result<(), String> {
+    for (vi, v) in mesh.verts.iter().enumerate() {
+        if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
+            return Err(format!("non-finite vertex position at index {vi}"));
+        }
+    }
+    let nv = mesh.verts.len();
+    let nm = mesh.materials.len();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        if f.verts.len() < 3 {
+            return Err(format!("face {fi} has fewer than 3 vertices"));
+        }
+        if (nm == 0 && f.mat_id != 0) || (nm > 0 && (f.mat_id as usize) >= nm) {
+            return Err(format!(
+                "face {fi} references out-of-bounds material {} >= {nm}",
+                f.mat_id
+            ));
+        }
+        for &vi in &f.verts {
+            if vi >= nv {
+                return Err(format!(
+                    "face {fi} references out-of-bounds vertex {vi} >= {nv}"
+                ));
+            }
+        }
+        for (ci, &[u, v]) in f.uvs.iter().enumerate() {
+            if !u.is_finite() || !v.is_finite() {
+                return Err(format!("non-finite UV at face {fi} corner {ci}"));
+            }
+        }
+    }
+    for (mi, m) in mesh.materials.iter().enumerate() {
+        if m.color.iter().any(|c| !c.is_finite())
+            || !m.metallic.is_finite()
+            || !m.roughness.is_finite()
+            || m.emissive.iter().any(|c| !c.is_finite())
+            || !m.emissive_strength.is_finite()
+            || !m.transmission.is_finite()
+            || !m.ior.is_finite()
+        {
+            return Err(format!("non-finite material parameter at slot {mi}"));
+        }
+    }
+    Ok(())
+}
+
 fn compile_mesh_with_parts(
     input: &PolyMesh,
     unit: Unit,
@@ -123,7 +194,12 @@ fn compile_mesh_with_parts(
     normalized_parts: bool,
     settings: &ExportSettings,
 ) -> Result<CompiledAsset, String> {
-    validate_mesh_inputs(input)?;
+    if input.verts.is_empty() || input.faces.is_empty() {
+        return Err("cannot compile empty mesh".into());
+    }
+    if !normalized_parts {
+        validate_mesh_inputs(input)?;
+    }
     let mut diags: Vec<Diagnostic> = Vec::new();
     let name = normalize_asset_name(&cfg.asset_name, cfg.name_prefix.as_deref(), cfg.prefix_sm);
     let scale = unit.meters_per_unit();
@@ -140,9 +216,6 @@ fn compile_mesh_with_parts(
         });
     }
     let inv = MeshInvariants::compute(&work);
-    if inv.nan_verts > 0 {
-        return Err("mesh contains non-finite vertex positions".into());
-    }
     if inv.non_manifold_edges > 0 || inv.non_manifold_verts > 0 {
         return Err(format!(
             "strict solid check failed: non-manifold geometry (edges={}, verts={})",
@@ -203,24 +276,6 @@ fn compile_mesh_with_parts(
     let mut names = BTreeSet::new();
     let mut materials = Vec::with_capacity(source_materials.len());
     for (slot, material) in source_materials.iter().enumerate() {
-        if material
-            .color
-            .iter()
-            .chain(&material.emissive)
-            .chain([
-                &material.metallic,
-                &material.roughness,
-                &material.emissive_strength,
-                &material.transmission,
-                &material.ior,
-            ])
-            .any(|value| !value.is_finite())
-        {
-            return Err(format!(
-                "material '{}' (slot {slot}) has a non-finite parameter",
-                material.name
-            ));
-        }
         if cfg.profile == ExportProfile::Nanite
             && (material.color[3] < 1.0 || material.transmission > 0.0)
         {
@@ -239,10 +294,12 @@ fn compile_mesh_with_parts(
         }
         materials.push(CompiledMaterial {
             name,
-            color: srgb_rgba_to_linear(material.color),
+            color: srgb_rgba_to_linear(material.color).map(canon_f32),
             metallic: canon_f32(material.metallic).clamp(0.0, 1.0),
             roughness: canon_f32(material.roughness).clamp(0.0, 1.0),
-            emissive: material.emissive.map(srgb_to_linear),
+            emissive: material
+                .emissive
+                .map(|channel| canon_f32(srgb_to_linear(channel))),
             emissive_strength: material.emissive_strength.max(0.0),
             transmission: material.transmission.clamp(0.0, 1.0),
             ior: material.ior.clamp(1.0, 3.0),
@@ -590,81 +647,6 @@ fn extract_or_unwrap_uv0(
         .collect())
 }
 
-#[inline]
-fn uv_orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-fn uv_tri2d_strict_overlap(mut a: [[f64; 2]; 3], mut b: [[f64; 2]; 3]) -> bool {
-    let area_a = uv_orient2d(a[0], a[1], a[2]);
-    if area_a.abs() <= 1e-12 {
-        return false;
-    }
-    if area_a < 0.0 {
-        a.swap(1, 2);
-    }
-    let area_b = uv_orient2d(b[0], b[1], b[2]);
-    if area_b.abs() <= 1e-12 {
-        return false;
-    }
-    if area_b < 0.0 {
-        b.swap(1, 2);
-    }
-
-    let mut poly: Vec<[f64; 2]> = a.to_vec();
-    let mut next: Vec<[f64; 2]> = Vec::with_capacity(8);
-    for i in 0..3 {
-        let p = b[i];
-        let q = b[(i + 1) % 3];
-        next.clear();
-        if poly.is_empty() {
-            break;
-        }
-        let m = poly.len();
-        for j in 0..m {
-            let cur = poly[j];
-            let nxt = poly[(j + 1) % m];
-            let d_cur = uv_orient2d(p, q, cur);
-            let d_nxt = uv_orient2d(p, q, nxt);
-            let in_cur = d_cur >= 0.0;
-            let in_nxt = d_nxt >= 0.0;
-            if in_cur && in_nxt {
-                next.push(nxt);
-            } else if in_cur && !in_nxt {
-                let denom = d_cur - d_nxt;
-                if denom.abs() > 1e-18 {
-                    let t = d_cur / denom;
-                    next.push([
-                        cur[0] + (nxt[0] - cur[0]) * t,
-                        cur[1] + (nxt[1] - cur[1]) * t,
-                    ]);
-                }
-            } else if !in_cur && in_nxt {
-                let denom = d_cur - d_nxt;
-                if denom.abs() > 1e-18 {
-                    let t = d_cur / denom;
-                    next.push([
-                        cur[0] + (nxt[0] - cur[0]) * t,
-                        cur[1] + (nxt[1] - cur[1]) * t,
-                    ]);
-                }
-                next.push(nxt);
-            }
-        }
-        std::mem::swap(&mut poly, &mut next);
-    }
-    if poly.len() < 3 {
-        return false;
-    }
-    let mut inter_area2 = 0.0;
-    for i in 0..poly.len() {
-        let p = poly[i];
-        let q = poly[(i + 1) % poly.len()];
-        inter_area2 += p[0] * q[1] - q[0] * p[1];
-    }
-    (0.5 * inter_area2.abs()) > 1e-10
-}
-
 struct Uv1Chart {
     faces: Vec<usize>,
     face_uvs: Vec<Vec<[f64; 2]>>,
@@ -713,7 +695,7 @@ fn chart_has_inversion_or_overlap(
                 if ba[2] <= bb[0] || bb[2] <= ba[0] || ba[3] <= bb[1] || bb[3] <= ba[1] {
                     continue;
                 }
-                if uv_tri2d_strict_overlap(*ta, *tb) {
+                if uv_tri2d_strict_overlap(*ta, *tb, 1e-10) {
                     return true;
                 }
             }
@@ -754,7 +736,7 @@ fn chart_has_inversion_or_overlap(
                 if ba[2] <= bb[0] || bb[2] <= ba[0] || ba[3] <= bb[1] || bb[3] <= ba[1] {
                     continue;
                 }
-                if uv_tri2d_strict_overlap(*ta, *tb) {
+                if uv_tri2d_strict_overlap(*ta, *tb, 1e-10) {
                     return true;
                 }
             }

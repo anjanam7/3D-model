@@ -7,32 +7,9 @@
 //!   and places `UBX_`/`UCX_` colliders as sibling nodes.
 
 use crate::hygiene::{aabb_f32, canon_f32};
-use crate::{AssetEmitter, CompiledAsset};
+use crate::CompiledAsset;
 use serde_json::json;
 use std::collections::BTreeSet;
-use std::io::Write;
-
-pub struct GlbEmitter {
-    pub lod_level: u8,
-    pub include_colliders: bool,
-}
-
-impl Default for GlbEmitter {
-    fn default() -> Self {
-        Self {
-            lod_level: 0,
-            include_colliders: true,
-        }
-    }
-}
-
-impl AssetEmitter for GlbEmitter {
-    fn emit(&self, asset: &CompiledAsset, out: &mut dyn Write) -> Result<(), String> {
-        let bytes = emit_glb_bytes(asset, self.lod_level, self.include_colliders)?;
-        out.write_all(&bytes).map_err(|e| format!("write glb: {e}"))
-    }
-}
-
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 4);
     for ch in s.chars() {
@@ -59,15 +36,6 @@ fn pad4_bin(bin: &mut Vec<u8>) {
     while (bin.len() & 3) != 0 {
         bin.push(0);
     }
-}
-
-fn check_finite_slice<const N: usize>(data: &[[f32; N]], label: &str) -> Result<(), String> {
-    for (i, v) in data.iter().enumerate() {
-        if v.iter().any(|x| !x.is_finite()) {
-            return Err(format!("{label} has non-finite value at index {i}"));
-        }
-    }
-    Ok(())
 }
 
 fn pos_bounds(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
@@ -127,54 +95,16 @@ fn append_indices(bin: &mut Vec<u8>, vert_count: usize, indices: &[u32]) -> (usi
     (off, blen, ctype)
 }
 
-// ============================================================================
-// ============================================================================
-
-// ============================================================================
-// Tier 1: Core GLB 2.0 Scene, Materials, Geometry & Sibling Colliders
-// ============================================================================
-
 pub fn emit_glb_bytes(
     asset: &CompiledAsset,
     lod_level: u8,
     include_colliders: bool,
 ) -> Result<Vec<u8>, String> {
-    if asset.materials.is_empty() {
-        return Err("CompiledAsset has no materials".into());
-    }
-    for (mi, m) in asset.materials.iter().enumerate() {
-        if !m.is_finite() {
-            return Err(format!(
-                "GLB material {mi} ({}) has non-finite parameter",
-                m.name
-            ));
-        }
-    }
     let lod = asset
         .lods
         .iter()
         .find(|l| l.level == lod_level)
         .ok_or_else(|| format!("CompiledAsset has no LOD{lod_level}"))?;
-    if lod.primitives.is_empty() {
-        return Err("CompiledAsset LOD has no primitives".into());
-    }
-    let expect_tan = lod.primitives[0].tangents.is_some();
-    let expect_uv1 = lod.primitives[0].uv1.is_some();
-    for (pi, p) in lod.primitives.iter().enumerate() {
-        if (p.mat_id as usize) >= asset.materials.len() {
-            return Err(format!(
-                "GLB primitive {pi} references out-of-bounds material {} >= {}",
-                p.mat_id,
-                asset.materials.len()
-            ));
-        }
-        if p.tangents.is_some() != expect_tan || p.uv1.is_some() != expect_uv1 {
-            return Err(format!(
-                "GLB primitive {pi} has inconsistent optional attribute presence in LOD{lod_level}"
-            ));
-        }
-    }
-
     let mut bin: Vec<u8> = Vec::with_capacity(4096);
     let mut bviews: Vec<String> = Vec::new();
     let mut accs: Vec<String> = Vec::new();
@@ -189,41 +119,7 @@ pub fn emit_glb_bytes(
 
     // Pack render primitives
     let mut prim_jsons: Vec<String> = Vec::with_capacity(lod.primitives.len());
-    for (pi, p) in lod.primitives.iter().enumerate() {
-        if p.positions.is_empty() || p.indices.is_empty() {
-            return Err(format!("GLB primitive {pi} is empty"));
-        }
-        if p.normals.len() != p.positions.len() || p.uv0.len() != p.positions.len() {
-            return Err(format!("GLB primitive {pi} attribute length mismatch"));
-        }
-        if p.tangents
-            .as_ref()
-            .is_some_and(|t| t.len() != p.positions.len())
-            || p.uv1.as_ref().is_some_and(|u| u.len() != p.positions.len())
-        {
-            return Err(format!(
-                "GLB primitive {pi} optional attribute length mismatch"
-            ));
-        }
-        if p.indices.len() % 3 != 0 {
-            return Err(format!("GLB primitive {pi} indices not multiple of 3"));
-        }
-        if p.indices
-            .iter()
-            .any(|&ix| (ix as usize) >= p.positions.len())
-        {
-            return Err(format!("GLB primitive {pi} index out of bounds"));
-        }
-        check_finite_slice(&p.positions, &format!("GLB primitive {pi} POSITION"))?;
-        check_finite_slice(&p.normals, &format!("GLB primitive {pi} NORMAL"))?;
-        check_finite_slice(&p.uv0, &format!("GLB primitive {pi} TEXCOORD_0"))?;
-        if let Some(ref tans) = p.tangents {
-            check_finite_slice(tans, &format!("GLB primitive {pi} TANGENT"))?;
-        }
-        if let Some(ref u1) = p.uv1 {
-            check_finite_slice(u1, &format!("GLB primitive {pi} TEXCOORD_1"))?;
-        }
-
+    for p in &lod.primitives {
         let (pmin, pmax) = pos_bounds(&p.positions);
         let (pos_off, pos_len) = append_f32x3(&mut bin, &p.positions);
         let pos_bv = push_bv(pos_off, pos_len, 34962);
@@ -303,27 +199,7 @@ pub fn emit_glb_bytes(
 
     // Sibling UCX_/UBX_ collider nodes (POSITION + INDICES only, no materials)
     if include_colliders {
-        for (ci, col) in asset.colliders.iter().enumerate() {
-            if col.positions.is_empty() || col.indices.is_empty() {
-                return Err(format!("GLB collider {ci} ({}) is empty", col.name));
-            }
-            if col.indices.len() % 3 != 0 {
-                return Err(format!(
-                    "GLB collider {ci} ({}) indices not multiple of 3",
-                    col.name
-                ));
-            }
-            if col
-                .indices
-                .iter()
-                .any(|&ix| (ix as usize) >= col.positions.len())
-            {
-                return Err(format!(
-                    "GLB collider {ci} ({}) has out-of-bounds index",
-                    col.name
-                ));
-            }
-            check_finite_slice(&col.positions, &format!("GLB collider {ci} ({})", col.name))?;
+        for col in &asset.colliders {
             let (cmin, cmax) = pos_bounds(&col.positions);
             let (pos_off, pos_len) = append_f32x3(&mut bin, &col.positions);
             let pos_bv = push_bv(pos_off, pos_len, 34962);

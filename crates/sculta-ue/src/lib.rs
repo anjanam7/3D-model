@@ -14,12 +14,8 @@ pub mod tangent;
 pub mod usda;
 pub mod verify;
 
-pub use output::{
-    prepare_asset, publish_files, verify_file_path, verify_file_with_options, write_asset_to_path,
-    AssetFile, AssetOutputs,
-};
+pub use output::{prepare_asset, publish_files, verify_file_with_options, AssetFile};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,7 +39,6 @@ impl ExportProfile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PivotMode {
-    Keep,
     Origin,
     BottomCenter,
     Corner,
@@ -52,7 +47,6 @@ pub enum PivotMode {
 impl PivotMode {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.to_lowercase().as_str() {
-            "keep" => Ok(Self::Keep),
             "origin" => Ok(Self::Origin),
             "corner" => Ok(Self::Corner),
             "bottom-center" | "bottom_center" | "bottomcenter" => Ok(Self::BottomCenter),
@@ -95,7 +89,6 @@ impl UvMode {
 pub struct CollisionConfig {
     #[serde(default)]
     pub mode: CollisionMode,
-    pub enabled: bool,
     pub prefer_ubx_threshold: f64,
     pub max_hull_verts: usize,
     pub concavity_warn: f64,
@@ -131,7 +124,6 @@ impl Default for CollisionConfig {
     fn default() -> Self {
         Self {
             mode: CollisionMode::Auto,
-            enabled: true,
             prefer_ubx_threshold: 0.98,
             max_hull_verts: 16,
             concavity_warn: 0.25,
@@ -235,22 +227,6 @@ impl Default for CompiledMaterial {
     }
 }
 
-impl CompiledMaterial {
-    fn is_finite(&self) -> bool {
-        self.color
-            .iter()
-            .chain(&self.emissive)
-            .chain([
-                &self.metallic,
-                &self.roughness,
-                &self.emissive_strength,
-                &self.transmission,
-                &self.ior,
-            ])
-            .all(|value| value.is_finite())
-    }
-}
-
 /// Format-agnostic, 100% deterministic intermediate representation (meters, Y-up RH).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompiledAsset {
@@ -305,8 +281,4 @@ pub struct Diagnostic {
     pub level: DiagLevel,
     pub code: String,
     pub message: String,
-}
-
-pub trait AssetEmitter {
-    fn emit(&self, asset: &CompiledAsset, out: &mut dyn Write) -> Result<(), String>;
 }

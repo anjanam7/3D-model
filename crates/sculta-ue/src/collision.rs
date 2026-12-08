@@ -1,6 +1,6 @@
 //! Deterministic f64 3D QuickHull, UBX_ fast-path, Chaos budget enforcement,
 
-use crate::hygiene::{aabb_f32, aabb_vec3, canon_f32, triangulate_corners_safe, zup_to_yup_pos};
+use crate::hygiene::{aabb_vec3, triangulate_corners_safe, zup_to_yup_pos};
 pub use crate::CollisionMode;
 use crate::{ColliderKind, CollisionConfig, CompiledCollider, DiagLevel, Diagnostic};
 use sculta_core::math::Vec3;
@@ -75,165 +75,80 @@ fn quant_key_step(v: Vec3, step: f64) -> [i64; 3] {
     ]
 }
 
-/// Verify that a Z-up indexed triangle mesh is a true closed 2-manifold, outward-wound, convex hull.
-pub fn verify_closed_outward_convex_hull_zup(
+/// Check a triangle hull in metres, independent of its coordinate basis.
+pub fn verify_hull_geometry(
     verts: &[Vec3],
     tris: &[[usize; 3]],
-) -> Result<(), String> {
+) -> Result<(), (&'static str, &'static str)> {
     if verts.len() < 4 || tris.len() < 4 {
-        return Err(format!(
-            "hull requires >= 4 vertices and >= 4 triangles (got V={}, F={})",
-            verts.len(),
-            tris.len()
+        return Err((
+            "COLLIDER_NOT_CLOSED",
+            "a hull needs at least 4 vertices and 4 triangles",
         ));
     }
-    for (vi, &v) in verts.iter().enumerate() {
-        if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
-            return Err(format!("non-finite hull vertex at index {vi}"));
-        }
+    if verts
+        .iter()
+        .any(|v| !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite())
+    {
+        return Err(("COLLIDER_NAN", "non-finite hull position"));
     }
 
+    let (min, max) = aabb_vec3(verts);
+    let diag = (max - min).len();
+    let convex_tol = 1e-5_f64.max(1e-5 * diag);
+    let area_eps = (1e-12 * diag * diag).clamp(1e-16, 1e-12);
+    let mut edges = BTreeSet::new();
     let mut used = vec![false; verts.len()];
-    let mut dir_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
-    for (ti, &[a, b, c]) in tris.iter().enumerate() {
-        if a >= verts.len() || b >= verts.len() || c >= verts.len() {
-            return Err(format!("hull triangle {ti} has out-of-bounds index"));
-        }
-        if a == b || b == c || c == a {
-            return Err(format!("hull triangle {ti} is degenerate"));
-        }
-        used[a] = true;
-        used[b] = true;
-        used[c] = true;
-        for &(u, v) in &[(a, b), (b, c), (c, a)] {
-            if !dir_edges.insert((u, v)) {
-                return Err(format!("duplicate directed edge ({u}, {v}) in hull"));
-            }
-        }
-    }
-    if used.iter().any(|&u| !u) {
-        return Err("hull contains unreferenced vertices".into());
-    }
-    for &(u, v) in &dir_edges {
-        if !dir_edges.contains(&(v, u)) {
-            return Err(format!("open boundary edge ({u}, {v}) in hull"));
-        }
-    }
-    // Single closed genus-0 2-manifold shell via Euler characteristic V - E + F == 2
-    let e_count = dir_edges.len() / 2;
-    let euler = verts.len() as isize - e_count as isize + tris.len() as isize;
-    if euler != 2 {
-        return Err(format!(
-            "hull is not a single genus-0 closed 2-manifold (V={}, E={e_count}, F={}, chi={euler})",
-            verts.len(),
-            tris.len()
-        ));
-    }
-
-    let signed_vol = raw_signed_mesh_volume(verts, tris);
-    if !signed_vol.is_finite() || signed_vol <= 0.0 {
-        return Err(format!(
-            "hull has inward or zero signed volume ({signed_vol})"
-        ));
-    }
-
-    let (mn, mx) = aabb_vec3(verts);
-    let diag = (mx - mn).len();
-    let convex_tol = (1e-5_f64).max(1e-5 * diag);
-    let area_eps = (1e-12 * diag * diag).max(1e-16);
-    for (ti, &[a, b, c]) in tris.iter().enumerate() {
-        let va = verts[a];
-        let n = (verts[b] - va).cross(verts[c] - va);
-        let nl = n.len();
-        if nl <= area_eps {
-            continue;
-        }
-        let un = n * (1.0 / nl);
-        for (vi, &vp) in verts.iter().enumerate() {
-            let d = un.dot(vp - va);
-            if d > convex_tol {
-                return Err(format!(
-                    "hull triangle {ti} violates convexity for vertex {vi}: dist={d:.6} > {convex_tol:.6}"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Verify a compiled Y-up f32 collider for closed 2-manifoldness, outward winding, and convexity
-/// matching `verify.rs` tolerances.
-pub fn verify_compiled_collider(col: &CompiledCollider) -> Result<(), String> {
-    if col.positions.len() < 4 || col.indices.len() < 12 || col.indices.len() % 3 != 0 {
-        return Err(format!("{}: invalid collider vertex/index count", col.name));
-    }
-    let pts: Vec<Vec3> = col
-        .positions
-        .iter()
-        .map(|p| Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64))
-        .collect();
-    let tris: Vec<[usize; 3]> = col
-        .indices
-        .chunks_exact(3)
-        .map(|tri| [tri[0] as usize, tri[1] as usize, tri[2] as usize])
-        .collect();
-    verify_closed_outward_convex_hull_zup(&pts, &tris)?;
-
-    let (cmin, cmax) = aabb_f32(&col.positions);
-    let diag = (((cmax[0] - cmin[0]) as f64).powi(2)
-        + ((cmax[1] - cmin[1]) as f64).powi(2)
-        + ((cmax[2] - cmin[2]) as f64).powi(2))
-    .sqrt();
-    let convex_tol = (1e-4_f64).max(1e-5 * diag);
-    for &[a, b, c] in &tris {
-        let va = pts[a];
-        let vb = pts[b];
-        let vc = pts[c];
-        let n = (vb - va).cross(vc - va);
-        let nl = n.len();
-        if nl > 1e-10 {
-            let un = n * (1.0 / nl);
-            for &vp in &pts {
-                if un.dot(vp - va) > convex_tol {
-                    return Err(format!(
-                        "{}: failed f32 half-space convexity check",
-                        col.name
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn verify_yup_f32_hull(verts_zup: &[Vec3], tris: &[[usize; 3]]) -> bool {
-    let f32_pts: Vec<Vec3> = verts_zup
-        .iter()
-        .map(|&v| {
-            let p = zup_to_yup_pos(v, 1.0);
-            Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
-        })
-        .collect();
-    if verify_closed_outward_convex_hull_zup(&f32_pts, tris).is_err() {
-        return false;
-    }
-    let (mn, mx) = aabb_vec3(&f32_pts);
-    let diag = (mx - mn).len();
-    let convex_tol = (1e-4_f64).max(1e-5 * diag);
+    let mut nonconvex = false;
     for &[a, b, c] in tris {
-        let va = f32_pts[a];
-        let n = (f32_pts[b] - va).cross(f32_pts[c] - va);
-        let nl = n.len();
-        if nl > 1e-10 {
-            let un = n * (1.0 / nl);
-            for &vp in &f32_pts {
-                if un.dot(vp - va) > convex_tol {
-                    return false;
-                }
+        if a >= verts.len() || b >= verts.len() || c >= verts.len() {
+            return Err(("COLLIDER_IDX_OOB", "hull index out of bounds"));
+        }
+        let base = verts[a];
+        let normal = (verts[b] - base).cross(verts[c] - base);
+        let len = normal.len();
+        if len <= area_eps {
+            return Err(("COLLIDER_DEGENERATE", "hull has a degenerate triangle"));
+        }
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            used[u] = true;
+            if !edges.insert((u, v)) {
+                return Err(("COLLIDER_NOT_CLOSED", "hull has a repeated directed edge"));
             }
         }
+        if !nonconvex {
+            let unit_normal = normal / len;
+            nonconvex = verts
+                .iter()
+                .any(|&point| unit_normal.dot(point - base) > convex_tol);
+        }
     }
-    true
+    if used.contains(&false)
+        || edges.iter().any(|&(u, v)| !edges.contains(&(v, u)))
+        || verts.len() + tris.len() != 2 + edges.len() / 2
+    {
+        return Err((
+            "COLLIDER_NOT_CLOSED",
+            "hull is not a single closed manifold",
+        ));
+    }
+    if raw_signed_mesh_volume(verts, tris) <= 0.0 {
+        return Err(("COLLIDER_WINDING", "inward or zero hull volume"));
+    }
+    if nonconvex {
+        return Err((
+            "COLLIDER_NONCONVEX",
+            "hull failed half-space convexity check",
+        ));
+    }
+    Ok(())
+}
+
+fn f32_hull_points(verts: &[Vec3]) -> Vec<Vec3> {
+    verts
+        .iter()
+        .map(|v| Vec3::from_array(v.to_f32_array().map(f64::from)))
+        .collect()
 }
 
 /// Pure-Rust f64 incremental 3D QuickHull returning outward-CCW `(verts_zup, tris)`.
@@ -557,9 +472,6 @@ pub fn quickhull_3d(raw_pts: &[Vec3]) -> Option<(Vec<Vec3>, Vec<[usize; 3]>)> {
     if !completed || out_tris.len() < 4 {
         return None;
     }
-    if verify_closed_outward_convex_hull_zup(&out_verts, &out_tris).is_err() {
-        return None;
-    }
     Some((out_verts, out_tris))
 }
 
@@ -827,6 +739,7 @@ fn fit_obb_cuboid_zup(
     let (best_basis, best_mn, best_mx, best_vol) =
         fit_obb_basis_and_bounds(pts, &best_normals, min_thickness);
     let (verts, tris) = make_oriented_cuboid_zup(best_basis, best_mn, best_mx, min_thickness);
+    verify_hull_geometry(&f32_hull_points(&verts), &tris).ok()?;
     Some((verts, tris, best_vol))
 }
 
@@ -1081,25 +994,13 @@ fn finalize_bpoly_hull(
         return None;
     }
     let (rv, rt) = quickhull_3d(&verts)?;
-    if rv.len() <= cap && verify_yup_f32_hull(&rv, &rt) {
+    let snapped = f32_hull_points(&rv);
+    if verify_hull_geometry(&snapped, &rt).is_ok() {
         return Some((rv, rt));
     }
-    let snapped: Vec<Vec3> = rv
-        .iter()
-        .map(|&v| {
-            Vec3::new(
-                canon_f32(v.x as f32) as f64,
-                canon_f32(v.y as f32) as f64,
-                canon_f32(v.z as f32) as f64,
-            )
-        })
-        .collect();
-    if let Some((sv, st)) = quickhull_3d(&snapped) {
-        if sv.len() <= cap && verify_yup_f32_hull(&sv, &st) {
-            return Some((sv, st));
-        }
-    }
-    None
+    let (sv, st) = quickhull_3d(&snapped)?;
+    verify_hull_geometry(&sv, &st).ok()?;
+    Some((sv, st))
 }
 
 fn build_conservative_bounded_hull(
@@ -1311,30 +1212,12 @@ pub(crate) fn build_capped_quickhull(
             build_conservative_bounded_hull(&padded, &hv, &ht, cap, diag, cfg.min_thickness_m)?;
         hv = bv;
         ht = bt;
-    } else if !verify_yup_f32_hull(&hv, &ht) {
-        let snapped: Vec<Vec3> = hv
-            .iter()
-            .map(|&v| {
-                Vec3::new(
-                    canon_f32(v.x as f32) as f64,
-                    canon_f32(v.y as f32) as f64,
-                    canon_f32(v.z as f32) as f64,
-                )
-            })
-            .collect();
-        if let Some((sv, st)) = quickhull_3d(&snapped) {
-            if sv.len() <= cap && verify_yup_f32_hull(&sv, &st) {
-                hv = sv;
-                ht = st;
-            }
+    } else {
+        let snapped = f32_hull_points(&hv);
+        if verify_hull_geometry(&snapped, &ht).is_err() {
+            (hv, ht) = quickhull_3d(&snapped)?;
+            verify_hull_geometry(&hv, &ht).ok()?;
         }
-    }
-
-    if hv.len() > cap
-        || verify_closed_outward_convex_hull_zup(&hv, &ht).is_err()
-        || !verify_yup_f32_hull(&hv, &ht)
-    {
-        return None;
     }
     Some((hv, ht, uncapped_vol))
 }
@@ -1463,6 +1346,7 @@ fn single_hull_for_component(
             return Ok(((ov, ot, conc), uv));
         }
         let (bv, bt) = make_aabb_cuboid_zup(comp.mn, comp.mx, cfg.min_thickness_m);
+        verify_hull_geometry(&f32_hull_points(&bv), &bt).map_err(|(_, msg)| msg)?;
         let uv = comp.box_vol.max(1e-11);
         let conc = ((uv - comp.mesh_vol) / uv).clamp(0.0, 1.0);
         diags.push(Diagnostic {
@@ -1489,11 +1373,14 @@ pub fn build_colliders(
     cfg: &CollisionConfig,
     diags: &mut Vec<Diagnostic>,
 ) -> Result<Vec<CompiledCollider>, String> {
-    if !cfg.enabled || cfg.mode == CollisionMode::None {
+    if cfg.mode == CollisionMode::None {
         return Ok(Vec::new());
     }
     if cfg.max_hulls == 0 || cfg.max_hull_verts < 4 {
         return Err("collision requires max_hulls >= 1 and max_hull_verts >= 4".into());
+    }
+    if cfg.mode == CollisionMode::Box && cfg.max_hull_verts < 8 {
+        return Err("box collision needs max_hull_verts >= 8".into());
     }
     let components = collect_components(mesh, unit.meters_per_unit());
     if components.len() > cfg.max_hulls {
@@ -1506,28 +1393,30 @@ pub fn build_colliders(
     for comp in &components {
         let is_box =
             comp.box_vol > 1e-10 && comp.mesh_vol / comp.box_vol >= cfg.prefer_ubx_threshold;
-        let (kind, (verts, tris, concavity)) =
-            if cfg.mode == CollisionMode::Box || (cfg.mode == CollisionMode::Auto && is_box) {
-                let (verts, tris) = make_aabb_cuboid_zup(comp.mn, comp.mx, cfg.min_thickness_m);
-                let concavity =
-                    ((comp.box_vol - comp.mesh_vol) / comp.box_vol.max(1e-11)).clamp(0.0, 1.0);
-                (ColliderKind::BoxUbx, (verts, tris, concavity))
+        let (kind, (verts, tris, concavity)) = if cfg.mode == CollisionMode::Box
+            || (cfg.mode == CollisionMode::Auto && is_box && cfg.max_hull_verts >= 8)
+        {
+            let (verts, tris) = make_aabb_cuboid_zup(comp.mn, comp.mx, cfg.min_thickness_m);
+            verify_hull_geometry(&f32_hull_points(&verts), &tris).map_err(|(_, msg)| msg)?;
+            let concavity =
+                ((comp.box_vol - comp.mesh_vol) / comp.box_vol.max(1e-11)).clamp(0.0, 1.0);
+            (ColliderKind::BoxUbx, (verts, tris, concavity))
+        } else {
+            let tight_box = (cfg.mode == CollisionMode::Auto && cfg.max_hull_verts >= 8)
+                .then(|| {
+                    fit_obb_cuboid_zup(&comp.pts_m, mesh, &comp.comp_faces, cfg.min_thickness_m)
+                })
+                .flatten()
+                .filter(|(_, _, vol)| {
+                    *vol > 1e-10 && comp.mesh_vol / vol >= cfg.prefer_ubx_threshold
+                });
+            let hull = if let Some((verts, tris, vol)) = tight_box {
+                (verts, tris, ((vol - comp.mesh_vol) / vol).clamp(0.0, 1.0))
             } else {
-                let tight_box = (cfg.mode == CollisionMode::Auto && cfg.max_hull_verts >= 8)
-                    .then(|| {
-                        fit_obb_cuboid_zup(&comp.pts_m, mesh, &comp.comp_faces, cfg.min_thickness_m)
-                    })
-                    .flatten()
-                    .filter(|(_, _, vol)| {
-                        *vol > 1e-10 && comp.mesh_vol / vol >= cfg.prefer_ubx_threshold
-                    });
-                let hull = if let Some((verts, tris, vol)) = tight_box {
-                    (verts, tris, ((vol - comp.mesh_vol) / vol).clamp(0.0, 1.0))
-                } else {
-                    single_hull_for_component(comp, mesh, cfg, diags)?.0
-                };
-                (ColliderKind::ConvexUcx, hull)
+                single_hull_for_component(comp, mesh, cfg, diags)?.0
             };
+            (ColliderKind::ConvexUcx, hull)
+        };
         colliders.push(compile_collider(
             kind,
             (verts, tris, concavity),
@@ -1535,7 +1424,7 @@ pub fn build_colliders(
             colliders.len(),
             cfg,
             diags,
-        )?);
+        ));
     }
     Ok(colliders)
 }
@@ -1547,7 +1436,7 @@ fn compile_collider(
     hull_idx: usize,
     cfg: &CollisionConfig,
     diags: &mut Vec<Diagnostic>,
-) -> Result<CompiledCollider, String> {
+) -> CompiledCollider {
     let prefix = match kind {
         ColliderKind::BoxUbx => "UBX",
         ColliderKind::ConvexUcx => "UCX",
@@ -1562,11 +1451,7 @@ fn compile_collider(
         });
     }
 
-    let positions: Vec<[f32; 3]> = verts_zup
-        .iter()
-        .map(|&v| zup_to_yup_pos(v, 1.0))
-        .map(|p| [canon_f32(p[0]), canon_f32(p[1]), canon_f32(p[2])])
-        .collect();
+    let positions: Vec<[f32; 3]> = verts_zup.iter().map(|&v| zup_to_yup_pos(v, 1.0)).collect();
     let mut indices = Vec::with_capacity(tris.len() * 3);
     for &[a, b, c] in &tris {
         indices.push(a as u32);
@@ -1574,13 +1459,11 @@ fn compile_collider(
         indices.push(c as u32);
     }
 
-    let compiled = CompiledCollider {
+    CompiledCollider {
         name: cname,
         kind,
         positions,
         indices,
         concavity,
-    };
-    verify_compiled_collider(&compiled)?;
-    Ok(compiled)
+    }
 }

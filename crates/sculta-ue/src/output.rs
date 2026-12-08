@@ -1,5 +1,5 @@
 use crate::verify::{self, VerifyOptions, VerifyReport};
-use crate::{glb, usda, CompiledAsset, DiagLevel};
+use crate::{glb, usda, CompiledAsset};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -10,16 +10,6 @@ pub struct AssetFile {
     pub path: PathBuf,
     pub bytes: Vec<u8>,
     pub lod: Option<u8>,
-}
-
-pub struct AssetOutputs {
-    pub report: VerifyReport,
-    /// The primary output is first, followed by any individual LOD files.
-    pub files: Vec<AssetFile>,
-}
-
-pub fn verify_file_path(path: &Path) -> Result<VerifyReport, String> {
-    verify_file_with_options(path, &VerifyOptions::default())
 }
 
 pub fn verify_file_with_options(
@@ -46,37 +36,22 @@ pub fn prepare_asset(
     asset: &CompiledAsset,
     path: &Path,
     split_lods: bool,
-    options: &VerifyOptions,
-) -> Result<AssetOutputs, String> {
-    let (bytes, report, lod) = match extension(path).as_str() {
-        "glb" => {
-            let bytes = glb::emit_glb_bytes(asset, 0, true)?;
-            let report = verify::verify_glb_with_options(&bytes, options);
-            (bytes, report, Some(0))
-        }
-        "usda" | "usd" => {
-            let text = usda::emit_usda_string(asset)?;
-            let report = verify::verify_usda_with_options(&text, options);
-            (text.into_bytes(), report, None)
-        }
+) -> Result<Vec<AssetFile>, String> {
+    let (bytes, lod) = match extension(path).as_str() {
+        "glb" => (glb::emit_glb_bytes(asset, 0, true)?, Some(0)),
+        "usda" | "usd" => (usda::emit_usda_string(asset)?.into_bytes(), None),
         ext => {
             return Err(format!(
                 "unsupported extension '.{ext}' (use .glb or .usda)"
             ))
         }
     };
-    check_report(path, &report)?;
     let mut files = vec![AssetFile {
         path: path.to_owned(),
         bytes,
         lod,
     }];
     if split_lods && lod.is_some() {
-        // Lower LODs share the primary asset's collision and attachment policy.
-        let lod_options = VerifyOptions {
-            require_collision: false,
-            ..options.clone()
-        };
         let stem = path.file_stem().ok_or("GLB path has no filename")?;
         for lod in &asset.lods {
             let mut filename = stem.to_os_string();
@@ -87,12 +62,6 @@ pub fn prepare_asset(
             } else {
                 glb::emit_glb_bytes(asset, lod.level, false)?
             };
-            if lod.level != 0 {
-                check_report(
-                    &path,
-                    &verify::verify_glb_with_options(&bytes, &lod_options),
-                )?;
-            }
             files.push(AssetFile {
                 path,
                 bytes,
@@ -100,22 +69,7 @@ pub fn prepare_asset(
             });
         }
     }
-    Ok(AssetOutputs { report, files })
-}
-
-pub fn write_asset_to_path(
-    asset: &CompiledAsset,
-    path: &Path,
-    split_lods: bool,
-) -> Result<(VerifyReport, Vec<u8>), String> {
-    let outputs = prepare_asset(asset, path, split_lods, &VerifyOptions::default())?;
-    publish_files(&outputs.files, None)?;
-    let primary = outputs
-        .files
-        .into_iter()
-        .next()
-        .ok_or("missing primary output")?;
-    Ok((outputs.report, primary.bytes))
+    Ok(files)
 }
 
 fn extension(path: &Path) -> String {
@@ -123,23 +77,6 @@ fn extension(path: &Path) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
-}
-
-fn check_report(path: &Path, report: &VerifyReport) -> Result<(), String> {
-    if report.ok {
-        return Ok(());
-    }
-    let messages: Vec<_> = report
-        .diagnostics
-        .iter()
-        .filter(|d| d.level == DiagLevel::Error)
-        .map(|d| format!("[{}] {}", d.code, d.message))
-        .collect();
-    Err(format!(
-        "{}: preflight verification failed: {}",
-        path.display(),
-        messages.join("; ")
-    ))
 }
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -158,7 +95,8 @@ impl Drop for StagedFile {
 fn stage(destination: PathBuf, bytes: &[u8]) -> std::io::Result<StagedFile> {
     let (mut file, temporary): (File, PathBuf) = loop {
         let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let path = destination.with_file_name(format!(".sculta-ue-{}-{id}.tmp", std::process::id()));
+        let path =
+            destination.with_file_name(format!(".sculta-ue-{}-{id}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             result => break (result?, path),

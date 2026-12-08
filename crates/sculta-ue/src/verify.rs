@@ -102,9 +102,7 @@ fn position_key(p: [f32; 3]) -> [u32; 3] {
     p.map(|value| if value == 0.0 { 0 } else { value.to_bits() })
 }
 
-/// Verify closed watertight manifoldness, positive outward volume, half-space convexity,
-/// vertex budget, and minimum thickness on a collision hull in meters.
-pub(crate) fn verify_hull_geometry(
+fn check_collider(
     name: &str,
     pos: &[[f32; 3]],
     inds: &[u32],
@@ -112,8 +110,12 @@ pub(crate) fn verify_hull_geometry(
     opts: &VerifyOptions,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if pos.is_empty() || inds.is_empty() {
-        push_err(diags, "COLLIDER_EMPTY", format!("{name}: empty collider"));
+    if inds.len() % 3 != 0 || inds.iter().any(|&i| i as usize >= pos.len()) {
+        push_err(
+            diags,
+            "COLLIDER_IDX_OOB",
+            format!("{name}: invalid collider indices"),
+        );
         return;
     }
     if pos.len() > opts.max_hull_verts {
@@ -127,122 +129,37 @@ pub(crate) fn verify_hull_geometry(
             ),
         );
     }
-    if pos.len() < 4 || inds.len() < 12 || inds.len() % 3 != 0 {
-        push_err(
-            diags,
-            "COLLIDER_NOT_CLOSED",
-            format!("{name}: collider needs >= 4 verts and >= 4 triangles to form a closed hull"),
-        );
+
+    // Weld exact duplicates from split-face collider buffers before counting edges.
+    let mut points = Vec::new();
+    let mut ids = BTreeMap::new();
+    let remap: Vec<_> = pos
+        .iter()
+        .map(|&p| {
+            *ids.entry(position_key(p)).or_insert_with(|| {
+                points.push(Vec3::from_array(p.map(f64::from)) * metres_per_unit);
+                points.len() - 1
+            })
+        })
+        .collect();
+    let tris: Vec<_> = inds
+        .chunks_exact(3)
+        .map(|t| {
+            [
+                remap[t[0] as usize],
+                remap[t[1] as usize],
+                remap[t[2] as usize],
+            ]
+        })
+        .collect();
+    if let Err((code, message)) = crate::collision::verify_hull_geometry(&points, &tris) {
+        push_err(diags, code, format!("{name}: {message}"));
         return;
     }
-
-    // Weld by exact position so both shared-vertex and split-face box colliders
-    // are checked accurately for closed watertight manifold edges.
-    let mut key_to_id: BTreeMap<[u32; 3], usize> = BTreeMap::new();
-    let mut vert_id = Vec::with_capacity(pos.len());
-    for p in pos {
-        if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
-            push_err(
-                diags,
-                "COLLIDER_NAN",
-                format!("{name}: non-finite collider position"),
-            );
-            return;
-        }
-        let next = key_to_id.len();
-        let id = *key_to_id.entry(position_key(*p)).or_insert(next);
-        vert_id.push(id);
-    }
-
-    let mut dir_edges: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     let (min, max) = aabb_f32(pos);
-    let ext = (Vec3::from_array(max.map(f64::from)) - Vec3::from_array(min.map(f64::from)))
-        * metres_per_unit;
-    let convex_tol = (1e-4_f64).max(1e-5 * ext.len());
-    let points: Vec<_> = pos
-        .iter()
-        .map(|p| Vec3::from_array(p.map(f64::from)) * metres_per_unit)
-        .collect();
-    let origin = points[0];
-    let mut vol6 = 0.0f64;
-    let mut bad_convex = false;
-    let mut degen_tri = false;
-
-    for tri in inds.chunks_exact(3) {
-        let i0 = tri[0] as usize;
-        let i1 = tri[1] as usize;
-        let i2 = tri[2] as usize;
-        if i0 >= pos.len() || i1 >= pos.len() || i2 >= pos.len() {
-            push_err(
-                diags,
-                "COLLIDER_IDX_OOB",
-                format!("{name}: collider index out of bounds"),
-            );
-            return;
-        }
-        let w0 = vert_id[i0];
-        let w1 = vert_id[i1];
-        let w2 = vert_id[i2];
-        if w0 == w1 || w1 == w2 || w2 == w0 {
-            degen_tri = true;
-        } else {
-            *dir_edges.entry((w0, w1)).or_insert(0) += 1;
-            *dir_edges.entry((w1, w2)).or_insert(0) += 1;
-            *dir_edges.entry((w2, w0)).or_insert(0) += 1;
-        }
-
-        let [a, b, c] = [points[i0], points[i1], points[i2]];
-        vol6 += (a - origin).dot((b - origin).cross(c - origin));
-
-        let normal = (b - a).cross(c - a);
-        let len = normal.len();
-        if len <= 1e-12 {
-            degen_tri = true;
-        } else if !bad_convex {
-            let unit_normal = normal / len;
-            bad_convex = points
-                .iter()
-                .any(|&point| unit_normal.dot(point - a) > convex_tol);
-        }
-    }
-
-    if degen_tri {
-        push_err(
-            diags,
-            "COLLIDER_DEGENERATE",
-            format!("{name}: collider has degenerate triangles"),
-        );
-    }
-
-    let mut open_or_nm = false;
-    for (&(u, v), &cnt) in &dir_edges {
-        if cnt != 1 || dir_edges.get(&(v, u)).copied().unwrap_or(0) != 1 {
-            open_or_nm = true;
-            break;
-        }
-    }
-    if open_or_nm {
-        push_err(
-            diags,
-            "COLLIDER_NOT_CLOSED",
-            format!("{name}: collider is not a closed watertight manifold"),
-        );
-    }
-    if vol6 <= 1e-12 {
-        push_err(
-            diags,
-            "COLLIDER_WINDING",
-            format!("{name}: inward/zero collider volume"),
-        );
-    }
-    if bad_convex {
-        push_err(
-            diags,
-            "COLLIDER_NONCONVEX",
-            format!("{name}: hull failed half-space convexity check"),
-        );
-    }
-    let min_ext = ext.x.min(ext.y).min(ext.z);
+    let min_ext = (0..3)
+        .map(|axis| f64::from(max[axis] - min[axis]) * metres_per_unit)
+        .fold(f64::INFINITY, f64::min);
     if min_ext < 0.008 {
         push_policy(
             diags,
@@ -327,7 +244,7 @@ fn check_render_prim_geometry_m(
         let ua = [uv0[i0][0] as f64, uv0[i0][1] as f64];
         let ub = [uv0[i1][0] as f64, uv0[i1][1] as f64];
         let uc = [uv0[i2][0] as f64, uv0[i2][1] as f64];
-        if orient2d(ua, ub, uc).abs() <= 1e-12 {
+        if uv_orient2d(ua, ub, uc).abs() <= 1e-12 {
             degen_uv0 += 1;
         }
     }
@@ -662,7 +579,7 @@ fn is_grid_aligned(val_cm: f32, grid_cm: f32) -> bool {
 
 /// Check physical extent (`[1 cm, 100 m]`) and optional horizontal modular grid alignment.
 /// `horiz_min_cm` and `horiz_size_cm` are the 2 horizontal ground-plane axes in cm.
-fn check_extent_and_grid_cm(
+pub(crate) fn check_extent_and_grid_cm(
     label: &str,
     size_cm: [f32; 3],
     horiz_min_cm: [f32; 2],
@@ -700,7 +617,7 @@ fn check_extent_and_grid_cm(
     }
 }
 
-fn check_studio_budgets(
+pub(crate) fn check_studio_budgets(
     mat_count: usize,
     colliders: usize,
     render_tris: usize,
@@ -855,48 +772,12 @@ fn check_glb_node_transform(
             );
         }
     }
-    if let Some(value) = node.get("matrix") {
-        let Some(matrix) = finite_values::<16>(value) else {
-            push_err(
-                diags,
-                "GLB_BAD_TRANSFORM",
-                format!("node {idx}: invalid matrix"),
-            );
-            return;
-        };
-        if ["translation", "rotation", "scale"]
-            .iter()
-            .any(|key| node.get(key).is_some())
-        {
-            push_err(
-                diags,
-                "GLB_BAD_TRANSFORM",
-                format!("node {idx}: matrix and TRS are mutually exclusive"),
-            );
-        }
-        for column in matrix.chunks_exact(4).take(3) {
-            let len = column[..3].iter().map(|v| v * v).sum::<f64>().sqrt();
-            if (len - 1.0).abs() > 1e-3 {
-                push_err(
-                    diags,
-                    "GLB_NON_IDENTITY_SCALE",
-                    format!("node {idx}: matrix has non-unit scale {len:.4}"),
-                );
-                break;
-            }
-        }
-        if is_root_mesh
-            && matrix.iter().enumerate().any(|(i, &v)| {
-                let expected = if i % 5 == 0 { 1.0 } else { 0.0 };
-                (v - expected).abs() > 1e-4
-            })
-        {
-            push_err(
-                diags,
-                "GLB_ROOT_TRANSFORM",
-                format!("root mesh node {idx} has a non-identity matrix"),
-            );
-        }
+    if node.get("matrix").is_some() {
+        push_err(
+            diags,
+            "GLB_BAD_TRANSFORM",
+            format!("node {idx}: matrix transforms are unsupported"),
+        );
     }
 }
 
@@ -1142,18 +1023,7 @@ pub fn verify_glb_with_options(bytes: &[u8], opts: &VerifyOptions) -> VerifyRepo
                                 }
                             },
                         };
-                        let is_col_node = nname.starts_with("UBX_")
-                            || nname.starts_with("UCX_")
-                            || nname.starts_with("UCP_")
-                            || nname.starts_with("USP_");
-                        let is_socket_node = nname.starts_with("SOCKET_");
-                        if is_socket_node && node.get("mesh").is_some() {
-                            push_err(
-                                &mut diags,
-                                "GLB_SOCKET_HAS_MESH",
-                                format!("socket node {nname} must not attach a mesh"),
-                            );
-                        }
+                        let is_col_node = nname.starts_with("UBX_") || nname.starts_with("UCX_");
                         if let Some(mi) = mesh_idx_opt {
                             if mi >= meshes_cnt {
                                 push_err(
@@ -1407,15 +1277,8 @@ pub fn verify_glb_with_options(bytes: &[u8], opts: &VerifyOptions) -> VerifyRepo
             5125 | 5126 => 4usize,
             _ => 1usize,
         };
-        if let Some(stride_val) = bv.get("byteStride") {
-            let Some(bv_stride) = stride_val.as_u64() else {
-                return Err("invalid bufferView byteStride".into());
-            };
-            if bv_stride != elem_bytes as u64 {
-                return Err(format!(
-                    "unsupported non-tight bufferView byteStride {bv_stride} (expected {elem_bytes})"
-                ));
-            }
+        if bv.get("byteStride").is_some() {
+            return Err("strided bufferViews are unsupported".into());
         }
         let bv_off = match bv.get("byteOffset") {
             None => 0usize,
@@ -1506,57 +1369,6 @@ pub fn verify_glb_with_options(bytes: &[u8], opts: &VerifyOptions) -> VerifyRepo
         Ok(out)
     };
 
-    let read_color4 = |acc_idx: usize| -> Result<Vec<[f32; 4]>, String> {
-        let acc = accs.get(acc_idx).ok_or("bad COLOR_0 accessor")?;
-        let ctype = acc
-            .get("componentType")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let stride = match ctype {
-            5121 => 4,
-            5123 => 8,
-            5126 => 16,
-            _ => return Err(format!("unsupported COLOR_0 componentType {ctype}")),
-        };
-        let (off, cnt, _, normalized) = accessor_slice(acc_idx, Some("VEC4"), Some(stride))?;
-        if ctype != 5126 && !normalized {
-            return Err("integer COLOR_0 must have normalized:true".into());
-        }
-        let mut out = Vec::with_capacity(cnt);
-        for k in 0..cnt {
-            let p = off + k * stride;
-            match ctype {
-                5121 => {
-                    let s = bin.get(p..p + 4).ok_or("EOF color u8")?;
-                    out.push([
-                        s[0] as f32 / 255.0,
-                        s[1] as f32 / 255.0,
-                        s[2] as f32 / 255.0,
-                        s[3] as f32 / 255.0,
-                    ]);
-                }
-                5123 => {
-                    let mut c = [0.0f32; 4];
-                    for (j, slot) in c.iter_mut().enumerate() {
-                        let s = bin.get(p + j * 2..p + j * 2 + 2).ok_or("EOF color u16")?;
-                        *slot = u16::from_le_bytes([s[0], s[1]]) as f32 / 65535.0;
-                    }
-                    out.push(c);
-                }
-                5126 => {
-                    out.push([
-                        read_f32_le(bin, p)?,
-                        read_f32_le(bin, p + 4)?,
-                        read_f32_le(bin, p + 8)?,
-                        read_f32_le(bin, p + 12)?,
-                    ]);
-                }
-                _ => unreachable!(),
-            }
-        }
-        Ok(out)
-    };
-
     let read_idx = |acc_idx: usize| -> Result<(Vec<u32>, u64), String> {
         let (off, cnt, ctype, _) = accessor_slice(acc_idx, Some("SCALAR"), None)?;
         let mut out = Vec::with_capacity(cnt);
@@ -1589,10 +1401,7 @@ pub fn verify_glb_with_options(bytes: &[u8], opts: &VerifyOptions) -> VerifyRepo
                 format!("{mname}: mesh {mi} is not referenced by any scene node"),
             );
         }
-        let is_collider = mname.starts_with("UCX_")
-            || mname.starts_with("UBX_")
-            || mname.starts_with("UCP_")
-            || mname.starts_with("USP_");
+        let is_collider = mname.starts_with("UCX_") || mname.starts_with("UBX_");
         if is_collider {
             colliders += 1;
             if let Some(ref rname) = render_mesh_name {
@@ -1821,11 +1630,11 @@ pub fn verify_glb_with_options(bytes: &[u8], opts: &VerifyOptions) -> VerifyRepo
                     }
 
                     if is_collider {
-                        verify_hull_geometry(mname, &pos, &inds, 1.0, opts, &mut diags);
+                        check_collider(mname, &pos, &inds, 1.0, opts, &mut diags);
                         continue;
                     }
 
-                    // Render mesh attribute validation: NORMAL, TANGENT, TEXCOORD_0, TEXCOORD_1, COLOR_0
+                    // Render mesh attribute validation: NORMAL, TANGENT, TEXCOORD_0, TEXCOORD_1
                     let nrm_vec = match attrs.get("NORMAL") {
                         Some(v) => match v.as_u64().and_then(|u| usize::try_from(u).ok()) {
                             Some(a) => match read_vec3(a) {
@@ -2024,43 +1833,6 @@ pub fn verify_glb_with_options(bytes: &[u8], opts: &VerifyOptions) -> VerifyRepo
                                 &mut diags,
                                 "GLB_BAD_ACCESSOR",
                                 format!("{mname}: invalid TEXCOORD_1 accessor index"),
-                            ),
-                        }
-                    }
-
-                    // Tier 2 (isolatable): validate COLOR_0 if present
-                    if let Some(col_val) = attrs.get("COLOR_0") {
-                        match col_val.as_u64().and_then(|u| usize::try_from(u).ok()) {
-                            Some(col_acc) => match read_color4(col_acc) {
-                                Ok(cols) if cols.len() != pos.len() => {
-                                    push_err(
-                                        &mut diags,
-                                        "GLB_ATTR_LEN_MISMATCH",
-                                        format!("{mname}: COLOR_0 count != POSITION count"),
-                                    );
-                                }
-                                Ok(cols) => {
-                                    if cols.iter().any(|c| {
-                                        c.iter()
-                                            .any(|v| !v.is_finite() || *v < -1e-4 || *v > 1.0001)
-                                    }) {
-                                        push_err(
-                                            &mut diags,
-                                            "GLB_BAD_COLOR",
-                                            format!("{mname}: COLOR_0 values out of [0,1]"),
-                                        );
-                                    }
-                                }
-                                Err(e) => push_err(
-                                    &mut diags,
-                                    "GLB_BAD_ACCESSOR",
-                                    format!("{mname}: {e}"),
-                                ),
-                            },
-                            None => push_err(
-                                &mut diags,
-                                "GLB_BAD_ACCESSOR",
-                                format!("{mname}: invalid COLOR_0 accessor index"),
                             ),
                         }
                     }
@@ -2603,20 +2375,9 @@ fn parse_prim_body(
             return Ok(());
         }
         let kw = cur.expect_word()?;
-        if kw == "def" || kw == "over" || kw == "class" {
-            let mut ptype = String::new();
-            let pname = match cur.peek() {
-                Some(UsdTok::Str(s)) => {
-                    let n = s.clone();
-                    cur.next();
-                    n
-                }
-                Some(UsdTok::Word(_)) => {
-                    ptype = cur.expect_word()?;
-                    cur.expect_str()?
-                }
-                other => return Err(format!("expected prim type/name, got {other:?}")),
-            };
+        if kw == "def" {
+            let ptype = cur.expect_word()?;
+            let pname = cur.expect_str()?;
             let meta = if matches!(cur.peek(), Some(UsdTok::LParen)) {
                 parse_metadata(cur)?
             } else {
@@ -2729,22 +2490,11 @@ fn parse_usda_stage(usda: &str) -> Result<UsdStage, String> {
     // Parse top-level prims
     while cur.peek().is_some() {
         let kw = cur.expect_word()?;
-        if kw != "def" && kw != "over" && kw != "class" {
+        if kw != "def" {
             return Err(format!("unexpected top-level token '{kw}'"));
         }
-        let mut ptype = String::new();
-        let pname = match cur.peek() {
-            Some(UsdTok::Str(s)) => {
-                let n = s.clone();
-                cur.next();
-                n
-            }
-            Some(UsdTok::Word(_)) => {
-                ptype = cur.expect_word()?;
-                cur.expect_str()?
-            }
-            other => return Err(format!("expected top-level prim name, got {other:?}")),
-        };
+        let ptype = cur.expect_word()?;
+        let pname = cur.expect_str()?;
         let pmeta = if matches!(cur.peek(), Some(UsdTok::LParen)) {
             parse_metadata(&mut cur)?
         } else {
@@ -3009,11 +2759,8 @@ pub fn verify_usda_with_options(usda: &str, opts: &VerifyOptions) -> VerifyRepor
         let has_render_hints = has_mat_api || has_st || has_subsets || p.lod_variant.is_some();
 
         // Name-independent collider classification via USD Physics APIs & purpose="guide".
-        // Also catches bare UCX_/UBX_/UCP_/USP_ meshes that mistakenly omitted Physics APIs.
-        let is_legacy_named = p.name.starts_with("UCX_")
-            || p.name.starts_with("UBX_")
-            || p.name.starts_with("UCP_")
-            || p.name.starts_with("USP_");
+        // Also catches bare UCX_/UBX_ meshes that mistakenly omitted Physics APIs.
+        let is_legacy_named = p.name.starts_with("UCX_") || p.name.starts_with("UBX_");
         let is_collider = has_purpose_guide
             || (has_mesh_coll_api && !has_render_hints)
             || (is_legacy_named && !has_render_hints);
@@ -3151,7 +2898,7 @@ pub fn verify_usda_with_options(usda: &str, opts: &VerifyOptions) -> VerifyRepor
                     format!("{}: collider physics:approximation must be \"none\", \"convexHull\", or \"boundingCube\"", p.name),
                 );
             }
-            verify_hull_geometry(&p.name, pts, inds, 0.01, opts, &mut diags);
+            check_collider(&p.name, pts, inds, 0.01, opts, &mut diags);
             continue;
         }
 
@@ -3388,63 +3135,6 @@ pub fn verify_usda_with_options(usda: &str, opts: &VerifyOptions) -> VerifyRepor
             );
         }
 
-        // Tier 2 (isolatable): validate primvars:displayColor / displayOpacity / mask channels
-        if let Some(dc) = p.attrs.get("primvars:displayColor") {
-            let expected = if dc.interpolation.as_deref() == Some("faceVarying") {
-                inds.len()
-            } else {
-                pts.len()
-            };
-            if dc.vec3s.len() != expected {
-                push_err(
-                    &mut diags,
-                    "USD_ATTR_LEN_MISMATCH",
-                    format!("{}: primvars:displayColor count mismatch", p.name),
-                );
-            } else if dc.vec3s.iter().any(|c| {
-                c.iter()
-                    .any(|v| !v.is_finite() || *v < -1e-4 || *v > 1.0001)
-            }) {
-                push_err(
-                    &mut diags,
-                    "USD_BAD_COLOR",
-                    format!("{}: primvars:displayColor out of [0,1]", p.name),
-                );
-            }
-        }
-        for pname in [
-            "primvars:displayOpacity",
-            "primvars:ao",
-            "primvars:edgeWear",
-            "primvars:height",
-            "primvars:blend",
-        ] {
-            if let Some(attr) = p.attrs.get(pname) {
-                let expected = if attr.interpolation.as_deref() == Some("faceVarying") {
-                    inds.len()
-                } else {
-                    pts.len()
-                };
-                if attr.floats.len() != expected {
-                    push_err(
-                        &mut diags,
-                        "USD_ATTR_LEN_MISMATCH",
-                        format!("{}: {pname} count mismatch", p.name),
-                    );
-                } else if attr
-                    .floats
-                    .iter()
-                    .any(|v| !v.is_finite() || *v < -1e-4 || *v > 1.0001)
-                {
-                    push_err(
-                        &mut diags,
-                        "USD_BAD_COLOR",
-                        format!("{}: {pname} out of [0,1]", p.name),
-                    );
-                }
-            }
-        }
-
         // Validate GeomSubsets & material bindings
         let mat_subsets: Vec<&UsdPrim> = p
             .children
@@ -3627,22 +3317,26 @@ pub fn verify_usda_with_options(usda: &str, opts: &VerifyOptions) -> VerifyRepor
 // Lightmap UV1 Layout & Sutherland-Hodgman Overlap Checker
 // ============================================================================
 
-fn orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+pub(crate) fn uv_orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
 /// Strict interior overlap check between two 2D triangles via Sutherland-Hodgman
 /// polygon clipping (zero false positives on shared vertices/edges; catches coincident
 /// and thin-sliver overlaps).
-fn tri2d_strict_overlap(mut a: [[f64; 2]; 3], mut b: [[f64; 2]; 3]) -> bool {
-    let area_a = orient2d(a[0], a[1], a[2]);
+pub(crate) fn uv_tri2d_strict_overlap(
+    mut a: [[f64; 2]; 3],
+    mut b: [[f64; 2]; 3],
+    min_area: f64,
+) -> bool {
+    let area_a = uv_orient2d(a[0], a[1], a[2]);
     if area_a.abs() <= 1e-12 {
         return false;
     }
     if area_a < 0.0 {
         a.swap(1, 2);
     }
-    let area_b = orient2d(b[0], b[1], b[2]);
+    let area_b = uv_orient2d(b[0], b[1], b[2]);
     if area_b.abs() <= 1e-12 {
         return false;
     }
@@ -3663,8 +3357,8 @@ fn tri2d_strict_overlap(mut a: [[f64; 2]; 3], mut b: [[f64; 2]; 3]) -> bool {
         for j in 0..m {
             let cur = poly[j];
             let nxt = poly[(j + 1) % m];
-            let d_cur = orient2d(p, q, cur);
-            let d_nxt = orient2d(p, q, nxt);
+            let d_cur = uv_orient2d(p, q, cur);
+            let d_nxt = uv_orient2d(p, q, nxt);
             let in_cur = d_cur >= 0.0;
             let in_nxt = d_nxt >= 0.0;
             if in_cur && in_nxt {
@@ -3701,7 +3395,7 @@ fn tri2d_strict_overlap(mut a: [[f64; 2]; 3], mut b: [[f64; 2]; 3]) -> bool {
         let q = poly[(i + 1) % poly.len()];
         inter_area2 += p[0] * q[1] - q[0] * p[1];
     }
-    (0.5 * inter_area2.abs()) > 1e-8
+    (0.5 * inter_area2.abs()) > min_area
 }
 
 fn check_uv1_layout(
@@ -3736,7 +3430,7 @@ fn check_uv1_layout(
             [b[0] as f64, b[1] as f64],
             [c[0] as f64, c[1] as f64],
         ];
-        let area = 0.5 * orient2d(t2[0], t2[1], t2[2]).abs();
+        let area = 0.5 * uv_orient2d(t2[0], t2[1], t2[2]).abs();
         if area <= 1e-11 {
             degen += 1;
             continue;
@@ -3802,7 +3496,7 @@ fn check_uv1_layout(
                 if ba[2] < bb[0] || bb[2] < ba[0] || ba[3] < bb[1] || bb[3] < ba[1] {
                     continue;
                 }
-                if tri2d_strict_overlap(*ta, *tb) {
+                if uv_tri2d_strict_overlap(*ta, *tb, 1e-8) {
                     overlaps += 1;
                     if overlaps >= 8 {
                         break;

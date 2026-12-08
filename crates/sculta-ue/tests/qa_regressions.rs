@@ -1,24 +1,19 @@
+use sculta_core::export::srgb_to_linear;
 use sculta_core::math::Vec3;
 use sculta_core::primitives::{make_box, make_extrude_2d};
 use sculta_core::units::Unit;
 use sculta_core::Scene;
 use sculta_lang::{eval_script, Dialect};
 use sculta_ue::compile::{compile_mesh, compile_scene, compile_scene_part};
-use sculta_ue::glb::GlbEmitter;
-use sculta_ue::hygiene::srgb_to_linear;
+use sculta_ue::glb::emit_glb_bytes;
 use sculta_ue::usda::emit_usda_string;
 use sculta_ue::verify::{verify_glb_bytes, verify_usda_str};
 use sculta_ue::{
-    AssetEmitter, CollisionMode, CompiledAsset, CompiledMaterial, ExportProfile, PivotMode,
-    UeExportConfig,
+    CollisionMode, CompiledAsset, CompiledMaterial, ExportProfile, PivotMode, UeExportConfig,
 };
 
 fn as_glb(asset: &CompiledAsset) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    GlbEmitter::default()
-        .emit(asset, &mut bytes)
-        .expect("emit fixture GLB");
-    bytes
+    emit_glb_bytes(asset, 0, true).expect("emit fixture GLB")
 }
 
 #[test]
@@ -133,9 +128,8 @@ fn scene_smoothing_default_applies_without_overwriting_part_shading() {
     cfg.collision.mode = CollisionMode::None;
     cfg.pivot = PivotMode::Origin;
     let compiled = compile_scene(&scene, &cfg).expect("compile the merged scene");
-    let named = ["a_implicit", "z_smooth"].map(|name| {
-        compile_scene_part(&scene, name, &cfg).expect("compile a named part")
-    });
+    let named = ["a_implicit", "z_smooth"]
+        .map(|name| compile_scene_part(&scene, name, &cfg).expect("compile a named part"));
     let vertex_count = |asset: &CompiledAsset| {
         asset.lods[0]
             .primitives
@@ -144,7 +138,10 @@ fn scene_smoothing_default_applies_without_overwriting_part_shading() {
             .sum::<usize>()
     };
     let counts = [vertex_count(&named[0]), vertex_count(&named[1])];
-    assert!(counts[0] > counts[1], "flat shading separates corner normals");
+    assert!(
+        counts[0] > counts[1],
+        "flat shading separates corner normals"
+    );
     assert_eq!(vertex_count(&compiled), counts.iter().sum::<usize>());
     cfg.merge_scene = false;
     assert_eq!(
