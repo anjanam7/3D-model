@@ -25,7 +25,7 @@ Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview
 - **Fast, Watertight Pure-Rust Kernel:** Double-precision polyhedral mesh kernel (watertight manifold polygons/triangles), BVH-localized booleans with automatic batch chunking & fallback for multi-hole patterns, Link-Condition coplanar mesh simplification, ring-preserving bevels, shell/solidify, crease-aware Catmull-Clark subsurf, `pipe`, `loft` (`segs` 8..128), helical `thread`, `sweep`, `text3d`, and `pattern_linear`/`pattern_radial`.
 - **Spatial Constraints, Feature Queries & Deterministic Craftsmanship Lint:** Relational placement (`| on(base)`, `| align(axis, min|center|max, val)`), BVH-accelerated 3D `clearance(a, b)`, 2D `section(part, z)` loop/area queries, deterministic `features(part)` geometric fact extraction (planes, bores/bosses, symmetry, `min`/`p01`/`med` wall thickness — cached lazily per part and available via `sculta inspect <mesh>` or MCP `inspect(part=...)`), Euler genus (`g`) diagnostics, and `sculta lint` / `--critique` / MCP `inspect({ lint: true })` (zero-ML-weight craftsmanship checks + pairwise assembly contact graph: `INTERSECTING`, `CONTACT`, `NEAR_GAP`, `DISJOINT`; emits 0 extra tokens on clean builds).
 - **Zero-GPU Rendering & Blueprints:** Built-in 4-view (`quad`) or single-view (`front|back|right|left|top|iso`) studio PNG renderer with branchless SSAO-lite + depth silhouettes + L1-streaming pure-Rust Deflate compression (`~20–75 KB` PNG in ~2.8 ms), plus dimensioned 1200×900 vector SVG technical blueprints (`sculta draw`).
-- **Universal Import, Decimation & Export:** Pure-Rust `.glb` (glTF 2.0 Y-up), `.obj`, and `.stl` importers (`load("item.glb")`), topology-preserving QEM mesh decimation (`| decimate(0.5)`), native `.glb` (PBR + LSCM/triplanar UVs), analytic B-Rep ISO 10303-21 `.step` AP214 (lifts `PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`, and `TOROIDAL_SURFACE` with exact `LINE`/`CIRCLE`/`ELLIPSE`/C¹ `B_SPLINE_CURVE` edges, verified against OpenCASCADE 8.0, with automatic watertight planar-facet stitching for deformed/imported meshes), `.3mf`, `.stl`, `.obj`, `.svg`, `.png`, and `.blend` (via optional Blender bridge). Declare your model unit with `units("mm")` (or `sculta eval --unit mm`; default metres) and `.3mf`/`.step` carry it, `.glb` is scaled to metres.
+- **Geometry Import, Decimation & Export:** Pure-Rust `.glb` (glTF 2.0 Y-up geometry, node transforms, and PBR factors — see [what survives a `.glb` round trip](docs/reference/language-and-formats.md#what-survives-a-glb-import--export-round-trip)), `.obj`, and `.stl` importers (`load("item.glb")`), topology-preserving QEM mesh decimation (`| decimate(0.5)`), native `.glb` (PBR factors + generated LSCM UVs via `unwrap()`), analytic B-Rep ISO 10303-21 `.step` AP214 (lifts `PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`, and `TOROIDAL_SURFACE` with exact `LINE`/`CIRCLE`/`ELLIPSE`/C¹ `B_SPLINE_CURVE` edges, verified against OpenCASCADE 8.0, with automatic watertight planar-facet fallback for deformed/imported meshes), `.3mf`, `.stl`, `.obj`, `.svg`, `.png`, and export-only `.blend` (via optional local Blender bridge; see the [format matrix](docs/reference/language-and-formats.md#export-and-import-formats)). Declare your model unit with `units("mm")` (or `sculta eval --unit mm`; default metres) and `.3mf`/`.step` carry it, `.glb` is scaled to metres.
 - **Optional Headless Server (`sculta-server`):** Separate opt-in HTTP/1.1 worker crate (`cargo build --release -p sculta-server`, compact static binary, `< 5 MB` scratch `Dockerfile`) with zero impact on the core `sculta` CLI, `sculta-mcp`, or `sculta` npm/WASM bundle.
 
 ---
@@ -35,7 +35,7 @@ Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview
 ### Option 1 — Zero-Install via npm (Cross-Platform WASM)
 
 ```bash
-npx -y sculta eval --strict --out flange.glb --render flange.png --draw flange.svg <<'EOF'
+npx -y sculta-3d eval --strict --out flange.glb --render flange.png --draw flange.svg <<'EOF'
 flange = box(4, 2, 0.4)
   | mat("brushed_steel", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)
   | cut(cyl(0.5, 1))
@@ -86,7 +86,7 @@ Use a single Sculta producer for a CAD export, or pass its mesh directly to a re
 
 Available engines include Sculta for geometry and CAD export, [Hullyeah](https://github.com/wrong-nebula/hullyeah) for mesh conditioning and collision hulls, [BoneDry](https://github.com/wrong-nebula/bonedry) for rigging and animation, [Jolteon](https://github.com/wrong-nebula/jolteon) for lighting and rendering, and [RootCause](https://github.com/wrong-nebula/sculta/blob/main/examples/goal-planner/README.md#rootcause-environments) for optional world generation.
 
-### MCP Server Setup (`sculta-mcp` / `npx -p sculta sculta-mcp`)
+### MCP Server Setup (`sculta-mcp` / `npx -p sculta-3d sculta-mcp`)
 
 Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **900 `o200k` tokens** total, with fused `eval(out=[])`, batched `export(paths=[])`, named `view`, `inspect(part/lint)`, delta-first `observe()`, staleness `sync:`, and opt-in `--log` JSONL session journaling across native & WASM) to any MCP client:
 
@@ -95,7 +95,7 @@ Add Sculta's MCP server (4 tools: `eval`, `inspect`, `tx`, `export` — **900 `o
   "mcpServers": {
     "sculta": {
       "command": "npx",
-      "args": ["-y", "-p", "sculta", "sculta-mcp"]
+      "args": ["-y", "-p", "sculta-3d", "sculta-mcp"]
     }
   }
 }
@@ -113,20 +113,20 @@ sculta draw --out blueprint.svg script.sculta               # dimensioned vector
 
 ---
 
-## npm Package (`sculta`)
+## npm Package (`sculta-3d`)
 
-[![npm version](https://img.shields.io/npm/v/sculta?color=7ae08c&label=npm%20sculta)](https://www.npmjs.com/package/sculta)
+[![npm version](https://img.shields.io/npm/v/sculta-3d?color=7ae08c&label=npm%20sculta-3d)](https://www.npmjs.com/package/sculta-3d)
 
-Install or run Sculta's zero-dependency WebAssembly engine directly from npm ([**npmjs.com/package/sculta**](https://www.npmjs.com/package/sculta)) on macOS, Linux, Windows, or in JavaScript/TypeScript:
+Install or run Sculta's zero-dependency WebAssembly engine directly from npm ([**npmjs.com/package/sculta-3d**](https://www.npmjs.com/package/sculta-3d)) on macOS, Linux, Windows, or in JavaScript/TypeScript:
 
 ```bash
-npm install sculta          # JS/TS ESM + WASM library + CLI + MCP server
-npx -y sculta eval --strict --out part.glb script.sculta
-npx -y -p sculta sculta-mcp  # stdio MCP server
+npm install sculta-3d          # JS/TS ESM + WASM library + CLI + MCP server
+npx -y sculta-3d eval --strict --out part.glb script.sculta
+npx -y -p sculta-3d sculta-mcp  # stdio MCP server
 ```
 
 ```js
-import { evalPipe, exportMesh, renderPng } from "sculta";
+import { evalPipe, exportMesh, renderPng } from "sculta-3d";
 
 const obs = await evalPipe(`flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))`, { strict: true });
 const glb = await exportMesh(`flange = box(4, 2, 0.4) | cut(cyl(0.5, 1))`, "glb");
@@ -141,9 +141,9 @@ Because `wasm/sculta.wasm` is a **~0.8 MB zero-import WebAssembly module** (zero
 
 | Environment | Providers / Runtimes | How to Run |
 |---|---|---|
-| **Edge & Browsers** | Cloudflare Workers, Vercel Edge, Netlify Edge, Deno Deploy, Supabase Edge Functions, Fastly Compute, Chrome/Safari/Firefox | Zero-boilerplate on Cloudflare Workers (`workerd` auto-imports `sculta.wasm`); `sculta/edge` + `sculta/sculta.wasm` (or `fetch()`) everywhere else |
-| **Serverless & Containers** | AWS Lambda (`x86_64` & Graviton `aarch64`), ECS/Fargate, App Runner, Cloudflare Containers, Google Cloud Run, Fly.io, Azure, Railway, Render | `npm install sculta` on Node runtimes, static `musl` binary, or the `< 5 MB` `FROM scratch` [`Dockerfile`](Dockerfile) (`sculta-server`) |
-| **Agent VMs & Notebooks** | `boat.dev`, Modal, E2B, Daytona, Google Colab, Kaggle, Codespaces, Gitpod | `npx -y sculta`, `cargo build --release`, or static Linux binary |
+| **Edge & Browsers** | Cloudflare Workers, Vercel Edge, Netlify Edge, Deno Deploy, Supabase Edge Functions, Fastly Compute, Chrome/Safari/Firefox | Zero-boilerplate on Cloudflare Workers (`workerd` auto-imports `sculta.wasm`); `sculta-3d/edge` + `sculta-3d/sculta.wasm` (or `fetch()`) everywhere else |
+| **Serverless & Containers** | AWS Lambda (`x86_64` & Graviton `aarch64`), ECS/Fargate, App Runner, Cloudflare Containers, Google Cloud Run, Fly.io, Azure, Railway, Render | `npm install sculta-3d` on Node runtimes, static `musl` binary, or the `< 5 MB` `FROM scratch` [`Dockerfile`](Dockerfile) (`sculta-server`) |
+| **Agent VMs & Notebooks** | `boat.dev`, Modal, E2B, Daytona, Google Colab, Kaggle, Codespaces, Gitpod | `npx -y sculta-3d`, `cargo build --release`, or static Linux binary |
 | **No-Network Sandboxes** | ChatGPT VM (Code Interpreter / Custom GPTs), air-gapped AWS Lambda & containers | Upload `sculta-sandbox-linux-x86_64.zip` from GitHub Releases (static `sculta` + zero-dep [`sandbox/sculta.py`](sandbox/sculta.py) + `SKILL.md`) |
 
 ### Cloudflare Workers / Edge / Browsers
@@ -152,7 +152,7 @@ Because `wasm/sculta.wasm` is a **~0.8 MB zero-import WebAssembly module** (zero
 
 ```js
 // Cloudflare Worker (zero boilerplate, no nodejs_compat required)
-import { exportMesh } from "sculta";
+import { exportMesh } from "sculta-3d";
 
 export default {
   async fetch(req) {
@@ -164,12 +164,12 @@ export default {
 
 ```js
 // Vercel Edge / Netlify Edge / Fastly (import ends in .wasm to match bundler rules)
-import scultaWasm from "sculta/sculta.wasm";
-import { exportMesh } from "sculta";
+import scultaWasm from "sculta-3d/sculta.wasm";
+import { exportMesh } from "sculta-3d";
 const glb = await exportMesh("a = box(1, 1, 1)", "glb", { wasm: scultaWasm });
 
 // Browser / Web Worker
-import { loadSculta } from "sculta/edge";
+import { loadSculta } from "sculta-3d/edge";
 const engine = await loadSculta(fetch("/sculta.wasm"));
 ```
 
