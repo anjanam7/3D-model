@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, statSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -522,7 +522,114 @@ section(flange, 0.0)
     assert.ok(n1.includes("note: scene includes") && n1.includes("consumed helper"), `native missing helper note:\n${n1}`);
     assert.ok(n2.includes("lint[WARN|PART_INTERSECTION]"), `native missing clash:\n${n2}`);
   }
-  console.log("PASS 5/5: MCP stdio server bin/sculta-mcp.mjs (fused eval+out, auto-lint, DAG provenance, inline hints, batch paths[], view, inspect(part+features), delta-first, staleness, --log, native parity)");
+  // Verify --no-fs, --allow-import-dir (symlinked/junction cwd), --allow-export-dir, and parseMcpArgs exit=2
+  const allowedExportDir = join(tmp, "allowed-exports");
+  mkdirSync(allowedExportDir, { recursive: true });
+  const runMcpBatch = (args, reqs, extraOpts = {}) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), ...args], {
+        stdio: ["pipe", "pipe", "pipe"],
+        ...extraOpts,
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => (out += d.toString()));
+      child.stderr.on("data", (d) => (err += d.toString()));
+      child.on("error", reject);
+      child.on("close", (code) => {
+        if (code !== 0) return reject(new Error(`MCP FS guard test exited ${code}: ${err}`));
+        resolve(out.trim().split("\n").map((l) => JSON.parse(l)));
+      });
+      child.stdin.write(reqs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      child.stdin.end();
+    });
+
+  const noFsResps = await runMcpBatch(["--no-fs"], [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "eval", arguments: { code: "p = box(1,1,1)" } } },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export", arguments: { path: join(allowedExportDir, "blocked.glb") } } },
+  ]);
+  assert.equal(noFsResps[1].result.isError, false);
+  assert.equal(noFsResps[2].result.isError, true);
+  assert.ok(noFsResps[2].result.content[0].text.includes("--no-fs"), noFsResps[2].result.content[0].text);
+
+  const allowDirResps = await runMcpBatch(["--allow-export-dir", allowedExportDir], [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "eval", arguments: { code: "p = box(1,1,1)" } } },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export", arguments: { path: join(allowedExportDir, "..", "escaped.glb") } } },
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "export", arguments: { path: join(allowedExportDir, "ok.glb") } } },
+  ]);
+  assert.equal(allowDirResps[2].result.isError, true);
+  assert.ok(allowDirResps[2].result.content[0].text.includes("escapes allowed directory"), allowDirResps[2].result.content[0].text);
+  assert.equal(allowDirResps[3].result.isError, false);
+  assert.ok(statSync(join(allowedExportDir, "ok.glb")).size > 200);
+
+  const realImportDir = join(tmp, "real-import");
+  const linkedImportDir = join(tmp, "linked-import");
+  mkdirSync(realImportDir, { recursive: true });
+  writeFileSync(join(realImportDir, "cube.stl"), await exportMesh("p = box(1,1,1)", "stl"));
+  writeFileSync(join(tmp, "outside.stl"), await exportMesh("p = box(2,2,2)", "stl"));
+  symlinkSync(realImportDir, linkedImportDir, process.platform === "win32" ? "junction" : "dir");
+  const symlinkResps = await runMcpBatch(
+    ["--allow-import-dir", realImportDir],
+    [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "eval", arguments: { code: 'p = load("cube.stl")' } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "eval", arguments: { code: 'p = load("../outside.stl")' } } },
+    ],
+    { cwd: linkedImportDir }
+  );
+  assert.equal(symlinkResps[1].result.isError, false, symlinkResps[1].result.content[0].text);
+  assert.ok(symlinkResps[1].result.content[0].text.includes("WT=ok"), symlinkResps[1].result.content[0].text);
+  assert.equal(symlinkResps[2].result.isError, true);
+  assert.ok(symlinkResps[2].result.content[0].text.includes("escapes allowed directory"), symlinkResps[2].result.content[0].text);
+
+  const runMcpExpectExit = (scriptRel, args) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [join(ROOT, scriptRel), ...args], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => (out += d.toString()));
+      child.stderr.on("data", (d) => (err += d.toString()));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code, out, err }));
+      child.stdin.end();
+    });
+  for (const badArgs of [["--bogus-flag"], ["unexpected-pos"], ["--allow-import-dir", "  "], ["--allow-export-dir="], ["--log", ""]]) {
+    const r = await runMcpExpectExit("bin/sculta-mcp.mjs", badArgs);
+    assert.equal(r.code, 2, `expected exit 2 for ${JSON.stringify(badArgs)}, got ${r.code}: ${r.err}`);
+    assert.ok(r.err.includes("ERR:"), r.err);
+  }
+  assert.equal((await runMcpExpectExit("bin/sculta.mjs", ["mcp", "--bogus-flag"])).code, 2);
+
+  const viaCliNoFs = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [join(ROOT, "bin", "sculta.mjs"), "mcp", "--no-fs"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.stderr.on("data", (d) => (err += d.toString()));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code !== 0) return reject(new Error(`sculta.mjs mcp --no-fs exited ${code}: ${err}`));
+      resolve(out.trim().split("\n").map((l) => JSON.parse(l)));
+    });
+    const reqs = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "eval", arguments: { code: "p = box(1,1,1)" } } },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "export", arguments: { path: join(allowedExportDir, "blocked2.glb") } } },
+    ];
+    child.stdin.write(reqs.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    child.stdin.end();
+  });
+  assert.equal(viaCliNoFs[1].result.isError, false);
+  assert.equal(viaCliNoFs[2].result.isError, true);
+  assert.ok(viaCliNoFs[2].result.content[0].text.includes("--no-fs"), viaCliNoFs[2].result.content[0].text);
+
+  console.log("PASS 5/5: MCP stdio server bin/sculta-mcp.mjs (fused eval+out, auto-lint, DAG provenance, inline hints, batch paths[], view, inspect(part+features), delta-first, staleness, --log, fs guards, native parity)");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

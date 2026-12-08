@@ -166,14 +166,16 @@ pub struct Scene {
     history: Box<SceneHistory>,
     op_counter: u32,
     revision: u64,
-    last_rendered_rev: Option<u64>,
-    last_exported_rev: Option<u64>,
+    last_rendered_rev: u64,
+    last_exported_rev: u64,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
     pub strict_manifold: bool,
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
     pub max_faces_per_part: usize,
+    pub max_total_instances: usize,
+    pub max_total_faces: usize,
     pub max_statements: usize,
     pub assets: BTreeMap<String, Vec<u8>>,
     pub query_notes: Vec<String>,
@@ -208,13 +210,15 @@ impl Scene {
             history: Box::new(SceneHistory::default()),
             op_counter: 0,
             revision: 0,
-            last_rendered_rev: None,
-            last_exported_rev: None,
+            last_rendered_rev: u64::MAX,
+            last_exported_rev: u64::MAX,
             unit: Unit::default(),
             strict_manifold: false,
             allow_fs_import: true,
             fs_import_root: None,
             max_faces_per_part: 200_000,
+            max_total_instances: 4_096,
+            max_total_faces: 1_000_000,
             max_statements: 4_096,
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
@@ -238,32 +242,32 @@ impl Scene {
 
     /// Record that the current scene revision has been visually rendered (e.g. PNG preview).
     pub fn mark_rendered(&mut self) {
-        self.last_rendered_rev = Some(self.revision);
+        self.last_rendered_rev = self.revision;
     }
 
     /// Record that the current scene revision has been exported (e.g. GLB/STEP/3MF/STL/OBJ/SVG/BLEND).
     pub fn mark_exported(&mut self) {
-        self.last_exported_rev = Some(self.revision);
+        self.last_exported_rev = self.revision;
     }
 
     /// Revision number of the most recent recorded render, if any.
     pub fn last_rendered_revision(&self) -> Option<u64> {
-        self.last_rendered_rev
+        (self.last_rendered_rev != u64::MAX).then_some(self.last_rendered_rev)
     }
 
     /// Revision number of the most recent recorded export, if any.
     pub fn last_exported_revision(&self) -> Option<u64> {
-        self.last_exported_rev
+        (self.last_exported_rev != u64::MAX).then_some(self.last_exported_rev)
     }
 
     /// True if a render was previously recorded and the scene has mutated since then.
     pub fn is_stale_since_render(&self) -> bool {
-        self.last_rendered_rev.is_some_and(|r| r < self.revision)
+        self.last_rendered_revision().is_some_and(|r| r < self.revision)
     }
 
     /// True if an export was previously recorded and the scene has mutated since then.
     pub fn is_stale_since_export(&self) -> bool {
-        self.last_exported_rev.is_some_and(|r| r < self.revision)
+        self.last_exported_revision().is_some_and(|r| r < self.revision)
     }
 
     /// Compact verification/export freshness summary for agents and supervising Watchers.
@@ -282,8 +286,8 @@ impl Scene {
         Some(format!(
             "sync: rev=r{} {} {}",
             self.revision,
-            fmt_slot("render", self.last_rendered_rev),
-            fmt_slot("export", self.last_exported_rev),
+            fmt_slot("render", self.last_rendered_revision()),
+            fmt_slot("export", self.last_exported_revision()),
         ))
     }
 
@@ -561,6 +565,8 @@ impl Scene {
         // Coordinate changes preserve face counts. Open meshes must remain available for diagnostics.
         out.strict_manifold = false;
         out.max_faces_per_part = 0;
+        out.max_total_instances = 0;
+        out.max_total_faces = 0;
         out.allow_fs_import = self.allow_fs_import;
         out.fs_import_root = self.fs_import_root.clone();
         out.max_statements = self.max_statements;
@@ -599,6 +605,34 @@ impl Scene {
     fn collect_scene_meshes(&self) -> Result<Vec<(String, std::borrow::Cow<'_, PolyMesh>)>, SceneError> {
         if self.parts.is_empty() && self.instances.is_empty() {
             return Err(SceneError::EmptyScene);
+        }
+        let mut total_faces = 0usize;
+        let mut total_verts = 0usize;
+        let mut total_insts = 0usize;
+        for p in self.parts.values() {
+            total_faces = total_faces.saturating_add(p.mesh.faces.len());
+            total_verts = total_verts.saturating_add(p.mesh.verts.len());
+        }
+        for inst_list in self.instances.values() {
+            total_insts = total_insts.saturating_add(inst_list.len());
+            if let Some(first) = inst_list.first() {
+                total_faces = total_faces
+                    .saturating_add(first.mesh.faces.len().saturating_mul(inst_list.len()));
+                total_verts = total_verts
+                    .saturating_add(first.mesh.verts.len().saturating_mul(inst_list.len()));
+            }
+        }
+        if self.max_total_instances > 0 && total_insts > self.max_total_instances {
+            return Err(SceneError::OpFailed(format!(
+                "merged scene instance count ({total_insts}) exceeds safety budget ({})",
+                self.max_total_instances
+            )));
+        }
+        if self.max_total_faces > 0 && (total_faces > self.max_total_faces || total_verts > self.max_total_faces.saturating_mul(3)) {
+            return Err(SceneError::OpFailed(format!(
+                "merged scene geometry ({total_faces} faces, {total_verts} verts) exceeds safety budget ({} faces)",
+                self.max_total_faces
+            )));
         }
         Ok(self
             .placed_nodes()
@@ -1072,12 +1106,48 @@ impl Scene {
         if transforms.is_empty() {
             return Err(SceneError::OpFailed(format!("inst '{name}' requires at least 1 transform")));
         }
+        let existing_other_insts = self
+            .total_instance_count()
+            .saturating_sub(self.instances.get(&name).map_or(0, Vec::len));
+        let new_total_insts = existing_other_insts.saturating_add(transforms.len());
+        if self.max_total_instances > 0 && new_total_insts > self.max_total_instances {
+            return Err(SceneError::OpFailed(format!(
+                "scene instance count {new_total_insts} exceeds safety budget ({})",
+                self.max_total_instances
+            )));
+        }
         if self.max_faces_per_part > 0 && proto.faces.len() > self.max_faces_per_part {
             return Err(SceneError::OpFailed(format!(
                 "instance prototype '{name}' has {} faces, exceeding safety budget ({})",
                 proto.faces.len(),
                 self.max_faces_per_part
             )));
+        }
+        if self.max_total_faces > 0 {
+            let existing_part_faces: usize = self
+                .parts
+                .values()
+                .fold(0usize, |acc, p| acc.saturating_add(p.mesh.faces.len()));
+            let existing_inst_faces: usize = self
+                .instances
+                .iter()
+                .filter(|(k, _)| k.as_str() != name.as_str())
+                .fold(0usize, |acc, (_, list)| {
+                    acc.saturating_add(
+                        list.first()
+                            .map_or(0, |e| e.mesh.faces.len().saturating_mul(list.len())),
+                    )
+                });
+            let added_faces = proto.faces.len().saturating_mul(transforms.len());
+            let new_total_faces = existing_part_faces
+                .saturating_add(existing_inst_faces)
+                .saturating_add(added_faces);
+            if new_total_faces > self.max_total_faces {
+                return Err(SceneError::OpFailed(format!(
+                    "instanced scene faces ({new_total_faces}) exceed safety budget ({})",
+                    self.max_total_faces
+                )));
+            }
         }
         let mut inv = MeshInvariants::compute(&proto);
         if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
@@ -1357,6 +1427,34 @@ impl Scene {
     pub fn merged_scene_mesh(&self) -> Result<PolyMesh, SceneError> {
         if self.parts.is_empty() && self.instances.is_empty() {
             return Err(SceneError::EmptyScene);
+        }
+        let mut total_faces = 0usize;
+        let mut total_verts = 0usize;
+        let mut total_insts = 0usize;
+        for p in self.parts.values() {
+            total_faces = total_faces.saturating_add(p.mesh.faces.len());
+            total_verts = total_verts.saturating_add(p.mesh.verts.len());
+        }
+        for inst_list in self.instances.values() {
+            total_insts = total_insts.saturating_add(inst_list.len());
+            if let Some(first) = inst_list.first() {
+                total_faces = total_faces
+                    .saturating_add(first.mesh.faces.len().saturating_mul(inst_list.len()));
+                total_verts = total_verts
+                    .saturating_add(first.mesh.verts.len().saturating_mul(inst_list.len()));
+            }
+        }
+        if self.max_total_instances > 0 && total_insts > self.max_total_instances {
+            return Err(SceneError::OpFailed(format!(
+                "merged scene instance count ({total_insts}) exceeds safety budget ({})",
+                self.max_total_instances
+            )));
+        }
+        if self.max_total_faces > 0 && (total_faces > self.max_total_faces || total_verts > self.max_total_faces.saturating_mul(3)) {
+            return Err(SceneError::OpFailed(format!(
+                "merged scene geometry ({total_faces} faces, {total_verts} verts) exceeds safety budget ({} faces)",
+                self.max_total_faces
+            )));
         }
         let mut out: Option<PolyMesh> = None;
         for p in self.parts.values() {

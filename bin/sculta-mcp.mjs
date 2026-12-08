@@ -6,9 +6,9 @@
  * named `view`, single-part `inspect(part=...)`, staleness tracking, and `--log`/`SCULTA_MCP_LOG`.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, extname } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
 import { loadSculta } from "../lib/index.mjs";
@@ -90,18 +90,103 @@ function buildToolsSchema(specPipe) {
   ];
 }
 
-function parseLogPath(argv, envLog) {
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--log" && i + 1 < argv.length) {
-      const val = argv[i + 1].trim();
-      if (val) return val;
-    } else if (argv[i].startsWith("--log=")) {
-      const val = argv[i].slice("--log=".length).trim();
-      if (val) return val;
+class UsageError extends Error {}
+
+function isInsideRoot(canonRoot, targetPath) {
+  const rel = relative(canonRoot, targetPath);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function resolveWithDeepestAncestor(targetPath) {
+  let cur = resolve(targetPath);
+  const tail = [];
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(basename(cur));
+    cur = parent;
+  }
+  return join(realpathSync(cur), ...tail);
+}
+
+function parseMcpArgs(argv, envLog) {
+  let logPath = null;
+  let allowImport = true;
+  let allowExport = true;
+  let importDir = null;
+  let exportDir = null;
+  const args = argv[0] === "mcp" ? argv.slice(1) : argv;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const nextVal = (flag) => {
+      if (i + 1 >= args.length) {
+        throw new UsageError(`${flag} requires a value`);
+      }
+      const trimmed = args[++i].trim();
+      if (!trimmed) {
+        throw new UsageError(`${flag} requires a non-empty value`);
+      }
+      return trimmed;
+    };
+    if (arg === "--log") {
+      logPath = nextVal("--log");
+    } else if (arg.startsWith("--log=")) {
+      const v = arg.slice("--log=".length).trim();
+      if (!v) throw new UsageError("--log requires a non-empty value");
+      logPath = v;
+    } else if (arg === "--no-fs") {
+      allowImport = false;
+      allowExport = false;
+    } else if (arg === "--allow-import-dir" || arg === "--fs-root") {
+      importDir = nextVal(arg);
+    } else if (arg.startsWith("--allow-import-dir=") || arg.startsWith("--fs-root=")) {
+      const eq = arg.indexOf("=");
+      const flag = arg.slice(0, eq);
+      const v = arg.slice(eq + 1).trim();
+      if (!v) throw new UsageError(`${flag} requires a non-empty value`);
+      importDir = v;
+    } else if (arg === "--allow-export-dir") {
+      exportDir = nextVal("--allow-export-dir");
+    } else if (arg.startsWith("--allow-export-dir=")) {
+      const v = arg.slice("--allow-export-dir=".length).trim();
+      if (!v) throw new UsageError("--allow-export-dir requires a non-empty value");
+      exportDir = v;
+    } else if (arg.startsWith("-")) {
+      throw new UsageError(`unknown flag '${arg}'`);
+    } else {
+      throw new UsageError(`unexpected positional argument '${arg}'`);
     }
   }
-  const envVal = typeof envLog === "string" ? envLog.trim() : "";
-  return envVal || null;
+  if (!logPath) {
+    const envVal = typeof envLog === "string" ? envLog.trim() : "";
+    if (envVal) logPath = envVal;
+  }
+  return {
+    logPath,
+    fsPolicy: { allowImport, allowExport, importDir, exportDir },
+  };
+}
+
+function checkExportPath(p, fsPolicy) {
+  if (fsPolicy && fsPolicy.allowExport === false) {
+    throw new Error("filesystem export disabled in sandboxed mode (--no-fs)");
+  }
+  if (!fsPolicy?.exportDir) return;
+  let canonRoot;
+  try {
+    canonRoot = realpathSync(fsPolicy.exportDir);
+  } catch (err) {
+    throw new Error(`invalid filesystem export root '${fsPolicy.exportDir}': ${err.message}`);
+  }
+  let resolved;
+  try {
+    resolved = resolveWithDeepestAncestor(p);
+  } catch (err) {
+    throw new Error(`cannot resolve export path '${p}': ${err.message}`);
+  }
+  if (!isInsideRoot(canonRoot, resolved)) {
+    throw new Error(`filesystem export path '${p}' escapes allowed directory '${fsPolicy.exportDir}'`);
+  }
 }
 
 function collectEvalOutPaths(args) {
@@ -151,7 +236,8 @@ function collectExportPaths(args) {
   return out;
 }
 
-async function exportSinglePath(session, p, { part, isScene, size, view }) {
+async function exportSinglePath(session, p, { part, isScene, size, view, fsPolicy }) {
+  checkExportPath(p, fsPolicy);
   const parent = dirname(p);
   if (parent && parent !== ".") {
     await mkdir(parent, { recursive: true });
@@ -231,15 +317,42 @@ function consumedHelperExportNote(session, isScene) {
   return `note: scene includes ${helpers.length} consumed helper(s) [${helpers.join(", ")}]; prefix with '_' or del() to omit`;
 }
 
-async function preloadLocalAssets(session, code) {
+async function preloadLocalAssets(session, code, fsPolicy = {}) {
+  const allowImport = fsPolicy?.allowImport !== false;
+  const importDir = fsPolicy?.importDir || null;
+  let canonImportRoot = null;
+  if (allowImport && importDir) {
+    try {
+      canonImportRoot = realpathSync(importDir);
+    } catch (err) {
+      throw new Error(`invalid filesystem import root '${importDir}': ${err.message}`);
+    }
+  }
   const re = /\b(?:load|import)\s*\(\s*(?:(?:path|file)\s*=\s*)?["']([^"']+)["']/g;
   const seen = new Set();
   for (const m of code.matchAll(re)) {
     const key = m[1].trim();
     if (!key || seen.has(key)) continue;
     seen.add(key);
+    if (!allowImport) {
+      throw new Error(`filesystem import disabled in sandboxed mode; cannot load '${key}'`);
+    }
+    let realTarget = null;
+    if (canonImportRoot) {
+      try {
+        realTarget = resolveWithDeepestAncestor(key);
+      } catch (err) {
+        throw new Error(`cannot resolve import path '${key}': ${err.message}`);
+      }
+      if (!isInsideRoot(canonImportRoot, realTarget)) {
+        throw new Error(`filesystem import path '${key}' escapes allowed directory '${importDir}'`);
+      }
+    }
+    const diskPath = canonImportRoot ? realTarget : key;
     try {
-      const bytes = await readFile(key);
+      const st = await stat(diskPath);
+      if (!st.isFile()) continue;
+      const bytes = await readFile(diskPath);
       session.insertAsset(key, bytes);
     } catch {
       // Let Sculta's own load() report missing/invalid files cleanly
@@ -247,15 +360,18 @@ async function preloadLocalAssets(session, code) {
   }
 }
 
-async function handleToolCall(engine, session, name, args) {
+async function handleToolCall(engine, session, name, args, fsPolicy = {}) {
   try {
     if (name === "eval") {
       if (typeof args?.code !== "string") {
         return [true, "ERR: missing 'code' string", []];
       }
       const outPaths = collectEvalOutPaths(args);
+      for (const p of outPaths) {
+        checkExportPath(p, fsPolicy);
+      }
       const strict = args.strict == null ? true : Boolean(args.strict);
-      await preloadLocalAssets(session, args.code);
+      await preloadLocalAssets(session, args.code, fsPolicy);
       const obs = session.eval(args.code, { strict });
       const lines = [obs.text];
       const critique = session.lint().critique;
@@ -273,7 +389,7 @@ async function handleToolCall(engine, session, name, args) {
       const pngs = [];
       for (const p of outPaths) {
         try {
-          const [msg, pngBytes] = await exportSinglePath(session, p, { part, isScene, size, view });
+          const [msg, pngBytes] = await exportSinglePath(session, p, { part, isScene, size, view, fsPolicy });
           lines.push(msg);
           if (pngBytes) pngs.push(pngBytes);
         } catch (exportErr) {
@@ -321,7 +437,7 @@ async function handleToolCall(engine, session, name, args) {
       const lines = [];
       const pngs = [];
       for (const p of paths) {
-        const [msg, pngBytes] = await exportSinglePath(session, p, { part, isScene, size, view });
+        const [msg, pngBytes] = await exportSinglePath(session, p, { part, isScene, size, view, fsPolicy });
         lines.push(msg);
         if (pngBytes) pngs.push(pngBytes);
       }
@@ -369,7 +485,7 @@ async function appendJournal(logPath, recSeq, tool, args, session, isError, text
 }
 
 async function runServer() {
-  const logPath = parseLogPath(process.argv.slice(2), process.env.SCULTA_MCP_LOG);
+  const { logPath, fsPolicy } = parseMcpArgs(process.argv.slice(2), process.env.SCULTA_MCP_LOG);
   let engine = await loadSculta();
   const specPipe = engine.spec({ dialect: "pipe", gbnf: false });
   const tools = buildToolsSchema(specPipe);
@@ -418,7 +534,7 @@ async function runServer() {
       const args = req.params?.arguments ?? {};
       recSeq += 1;
       const t0 = performance.now();
-      const [isError, text, pngs] = await handleToolCall(engine, session, name, args);
+      const [isError, text, pngs] = await handleToolCall(engine, session, name, args, fsPolicy);
       if (engine._trapped) {
         engine = await loadSculta(undefined, { fresh: true });
         session = engine.createSession();
@@ -469,5 +585,5 @@ async function runServer() {
 
 runServer().catch((err) => {
   process.stderr.write(`ERR: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exit(1);
+  process.exitCode = err instanceof UsageError ? 2 : 1;
 });

@@ -571,3 +571,35 @@ fn remeshing_a_distant_box_preserves_its_volume_and_winding() {
     mesh.flip_winding();
     assert!((mesh.signed_volume() + 1.0).abs() < 1e-9);
 }
+
+#[test]
+fn track4_scene_caps() {
+    use sculta_core::instancing::Trs;
+    use sculta_core::primitives::make_box;
+    use sculta_core::Scene;
+
+    // 1. Scene::add_instances enforces max_total_instances & max_total_faces
+    let mut s = Scene::new();
+    s.max_total_instances = 4;
+    s.max_total_faces = 30;
+    let t_one = vec![Trs::from_translation(Vec3::ZERO); 5];
+    assert!(s
+        .add_instances("too_many_inst", make_box(1.0, 1.0, 1.0, 1), t_one, None)
+        .is_err());
+    let t_four = vec![Trs::from_translation(Vec3::ZERO); 4];
+    s.add_instances("ok4", make_box(1.0, 1.0, 1.0, 2), t_four, None)
+        .expect("4 instances within cap");
+    // 4 * 6 = 24 faces already; adding another 12 faces exceeds max_total_faces=30
+    assert!(s
+        .add_instances(
+            "over_faces",
+            make_box(1.0, 1.0, 1.0, 3),
+            vec![Trs::from_translation(Vec3::new(3.0, 0.0, 0.0)); 2],
+            None,
+        )
+        .is_err());
+
+    // 2. merged_scene_mesh enforces total face cap even if limits lowered post-add
+    s.max_total_faces = 10;
+    assert!(s.merged_scene_mesh().is_err());
+}

@@ -191,6 +191,99 @@ fn collect_export_paths(args: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+struct FsPolicy {
+    allow_import: bool,
+    allow_export: bool,
+    import_dir: Option<PathBuf>,
+    export_dir: Option<PathBuf>,
+}
+
+impl Default for FsPolicy {
+    fn default() -> Self {
+        Self {
+            allow_import: true,
+            allow_export: true,
+            import_dir: None,
+            export_dir: None,
+        }
+    }
+}
+
+impl FsPolicy {
+    fn apply_to_scene(&self, scene: &mut Scene) {
+        scene.allow_fs_import = self.allow_import;
+        scene.fs_import_root = self.import_dir.clone();
+    }
+
+    fn check_export_path(&self, raw: &str) -> Result<PathBuf, String> {
+        if !self.allow_export {
+            return Err("ERR: filesystem export disabled in sandboxed mode (--no-fs)".to_string());
+        }
+        let path = PathBuf::from(raw);
+        let Some(root) = &self.export_dir else {
+            return Ok(path);
+        };
+        let canon_root = std::fs::canonicalize(root).map_err(|e| {
+            format!(
+                "ERR: invalid filesystem export root '{}': {e}",
+                root.display()
+            )
+        })?;
+        let abs = if path.is_absolute() {
+            path.clone()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| format!("ERR: resolve current dir: {e}"))?
+                .join(&path)
+        };
+        // Normalize '.' and '..' lexically before finding deepest existing ancestor to canonicalize.
+        let mut norm = PathBuf::new();
+        for comp in abs.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    if !norm.pop() {
+                        return Err(format!(
+                            "ERR: filesystem export path '{raw}' escapes allowed directory '{}'",
+                            root.display()
+                        ));
+                    }
+                }
+                c => norm.push(c),
+            }
+        }
+        let mut existing = norm.as_path();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !existing.exists() {
+            let Some(name) = existing.file_name() else {
+                break;
+            };
+            tail.push(name.to_os_string());
+            match existing.parent() {
+                Some(p) if !p.as_os_str().is_empty() => existing = p,
+                _ => break,
+            }
+        }
+        let mut resolved = std::fs::canonicalize(existing)
+            .map_err(|e| format!("ERR: cannot resolve export path '{raw}': {e}"))?;
+        for seg in tail.into_iter().rev() {
+            resolved.push(seg);
+        }
+        if !resolved.starts_with(&canon_root) {
+            return Err(format!(
+                "ERR: filesystem export path '{raw}' escapes allowed directory '{}'",
+                root.display()
+            ));
+        }
+        Ok(path)
+    }
+}
+
+struct McpConfig {
+    log_path: Option<PathBuf>,
+    fs_policy: FsPolicy,
+}
+
 fn export_single_path(
     scene: &mut Scene,
     p: &str,
@@ -198,8 +291,9 @@ fn export_single_path(
     is_scene: bool,
     size: usize,
     view: &str,
+    policy: &FsPolicy,
 ) -> Result<(String, Option<Vec<u8>>), String> {
-    let path = PathBuf::from(p);
+    let path = policy.check_export_path(p)?;
     if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("ERR: {e}"))?;
     }
@@ -342,14 +436,29 @@ impl ToolOk {
     }
 }
 
+#[cfg(test)]
 fn handle_tool_call(scene: &mut Scene, name: &str, args: &Value) -> ToolCallResult {
-    match handle_tool_call_result(scene, name, args) {
+    handle_tool_call_with_policy(scene, name, args, &FsPolicy::default())
+}
+
+fn handle_tool_call_with_policy(
+    scene: &mut Scene,
+    name: &str,
+    args: &Value,
+    policy: &FsPolicy,
+) -> ToolCallResult {
+    match handle_tool_call_result(scene, name, args, policy) {
         Ok(ok) => ToolCallResult::ok_with_pngs(ok.text, ok.png_blocks),
         Err(msg) => ToolCallResult::err(msg),
     }
 }
 
-fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Result<ToolOk, String> {
+fn handle_tool_call_result(
+    scene: &mut Scene,
+    name: &str,
+    args: &Value,
+    policy: &FsPolicy,
+) -> Result<ToolOk, String> {
     match name {
         "eval" => {
             let code = args
@@ -357,6 +466,10 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "ERR: missing 'code' string".to_string())?;
             let out_paths = collect_eval_out_paths(args)?;
+            for p in &out_paths {
+                policy.check_export_path(p)?;
+            }
+            policy.apply_to_scene(scene);
             scene.strict_manifold = args.get("strict").and_then(|v| v.as_bool()).unwrap_or(true);
             let obs = eval_script(scene, Dialect::Pipe, code).map_err(|e| format!("ERR: {e}"))?;
             let mut lines = vec![obs.text];
@@ -381,7 +494,7 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
                 .unwrap_or("quad");
             let mut pngs = Vec::new();
             for p in &out_paths {
-                match export_single_path(scene, p, part, is_scene, size, view) {
+                match export_single_path(scene, p, part, is_scene, size, view, policy) {
                     Ok((msg, maybe_png)) => {
                         lines.push(msg);
                         if let Some(bytes) = maybe_png {
@@ -464,6 +577,7 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
                     .map_err(|e| format!("ERR: {e}"))?,
                 "reset" => {
                     *scene = Scene::new();
+                    policy.apply_to_scene(scene);
                     "OK scene reset".into()
                 }
                 _ => {
@@ -493,7 +607,7 @@ fn handle_tool_call_result(scene: &mut Scene, name: &str, args: &Value) -> Resul
             let mut messages = Vec::with_capacity(paths.len() + 2);
             let mut pngs = Vec::new();
             for p in &paths {
-                let (msg, maybe_png) = export_single_path(scene, p, part, is_scene, size, view)?;
+                let (msg, maybe_png) = export_single_path(scene, p, part, is_scene, size, view, policy)?;
                 messages.push(msg);
                 if let Some(bytes) = maybe_png {
                     pngs.push(bytes);
@@ -529,32 +643,71 @@ fn tool_call_content(res: ToolCallResult) -> (Vec<Value>, bool) {
     (content, res.is_error)
 }
 
+fn parse_mcp_args_from<I, S>(args: I, env_log: Option<String>) -> Result<McpConfig, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut cfg = McpConfig {
+        log_path: None,
+        fs_policy: FsPolicy::default(),
+    };
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let s = arg.as_ref();
+        if s == "--log" {
+            let Some(val) = iter.next() else {
+                return Err("--log requires a file path".into());
+            };
+            let trimmed = val.as_ref().trim();
+            if !trimmed.is_empty() {
+                cfg.log_path = Some(PathBuf::from(trimmed));
+            }
+        } else if let Some(rest) = s.strip_prefix("--log=") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                cfg.log_path = Some(PathBuf::from(trimmed));
+            }
+        } else if s == "--no-fs" {
+            cfg.fs_policy.allow_import = false;
+            cfg.fs_policy.allow_export = false;
+        } else if s == "--allow-import-dir" || s == "--fs-root" {
+            let Some(val) = iter.next() else {
+                return Err(format!("{s} requires a directory path"));
+            };
+            cfg.fs_policy.import_dir = Some(PathBuf::from(val.as_ref().trim()));
+        } else if let Some(rest) = s
+            .strip_prefix("--allow-import-dir=")
+            .or_else(|| s.strip_prefix("--fs-root="))
+        {
+            cfg.fs_policy.import_dir = Some(PathBuf::from(rest.trim()));
+        } else if s == "--allow-export-dir" {
+            let Some(val) = iter.next() else {
+                return Err("--allow-export-dir requires a directory path".into());
+            };
+            cfg.fs_policy.export_dir = Some(PathBuf::from(val.as_ref().trim()));
+        } else if let Some(rest) = s.strip_prefix("--allow-export-dir=") {
+            cfg.fs_policy.export_dir = Some(PathBuf::from(rest.trim()));
+        } else if s.starts_with('-') {
+            return Err(format!("unknown flag '{s}'"));
+        }
+    }
+    if cfg.log_path.is_none() {
+        cfg.log_path = env_log
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+    }
+    Ok(cfg)
+}
+
+#[cfg(test)]
 fn parse_log_path_from<I, S>(args: I, env_log: Option<String>) -> Option<PathBuf>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        let s = arg.as_ref();
-        if s == "--log" {
-            if let Some(val) = iter.next() {
-                let trimmed = val.as_ref().trim();
-                if !trimmed.is_empty() {
-                    return Some(PathBuf::from(trimmed));
-                }
-            }
-        } else if let Some(rest) = s.strip_prefix("--log=") {
-            let trimmed = rest.trim();
-            if !trimmed.is_empty() {
-                return Some(PathBuf::from(trimmed));
-            }
-        }
-    }
-    env_log
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+    parse_mcp_args_from(args, env_log).ok().and_then(|c| c.log_path)
 }
 
 fn append_journal_record(
@@ -594,10 +747,18 @@ fn write_line(out: &io::Stdout, payload: &Value) -> bool {
 }
 
 fn main() {
-    let log_path = parse_log_path_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_LOG").ok());
+    let cfg = match parse_mcp_args_from(std::env::args().skip(1), std::env::var("SCULTA_MCP_LOG").ok()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("ERR: {e}");
+            std::process::exit(2);
+        }
+    };
+    let log_path = cfg.log_path.clone();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut scene = Scene::new();
+    cfg.fs_policy.apply_to_scene(&mut scene);
     let mut rec_seq: u64 = 0;
 
     loop {
@@ -657,7 +818,7 @@ fn main() {
                 // Neither stdin nor stdout lock is held across handle_tool_call (avoids lock-order
                 // deadlock with scoped worker threads in boolean.rs), and panics are isolated.
                 let call_res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handle_tool_call(&mut scene, name, &args)
+                    handle_tool_call_with_policy(&mut scene, name, &args, &cfg.fs_policy)
                 })) {
                     Ok(res) => res,
                     Err(payload) => {
@@ -1356,6 +1517,89 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
             "{}",
             partial.text
         );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn mcp_fs_guards_no_fs_allow_import_and_allow_export_dirs() {
+        let tmp_dir = std::env::temp_dir().join(format!("sculta-mcp-fs-{}", std::process::id()));
+        let in_dir = tmp_dir.join("in");
+        let out_dir = tmp_dir.join("out");
+        let other_dir = tmp_dir.join("other");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&in_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+
+        let obj_bytes = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+        let in_obj = in_dir.join("ok.obj");
+        let out_obj = other_dir.join("outside.obj");
+        std::fs::write(&in_obj, obj_bytes).unwrap();
+        std::fs::write(&out_obj, obj_bytes).unwrap();
+
+        // 1. --no-fs blocks import, export, and eval(out=[...]) even across tx reset
+        let no_fs_cfg = parse_mcp_args_from(["--no-fs"], None).unwrap();
+        let mut s_no_fs = Scene::new();
+        no_fs_cfg.fs_policy.apply_to_scene(&mut s_no_fs);
+        let load_err = handle_tool_call_with_policy(
+            &mut s_no_fs,
+            "eval",
+            &json!({ "code": format!("a = load({:?})", in_obj.to_str().unwrap()) }),
+            &no_fs_cfg.fs_policy,
+        );
+        assert!(load_err.is_error);
+        let reset = handle_tool_call_with_policy(&mut s_no_fs, "tx", &json!({ "action": "reset" }), &no_fs_cfg.fs_policy);
+        assert!(!reset.is_error);
+        assert!(!s_no_fs.allow_fs_import);
+        let exp_err = handle_tool_call_with_policy(
+            &mut s_no_fs,
+            "eval",
+            &json!({ "code": "a = box(1,1,1)", "out": out_dir.join("nope.glb").to_str().unwrap() }),
+            &no_fs_cfg.fs_policy,
+        );
+        assert!(exp_err.is_error && exp_err.text.contains("--no-fs"), "{}", exp_err.text);
+
+        // 2. --allow-import-dir & --allow-export-dir enforce directory confinement
+        let scoped_cfg = parse_mcp_args_from(
+            [
+                "--allow-import-dir",
+                in_dir.to_str().unwrap(),
+                "--allow-export-dir",
+                out_dir.to_str().unwrap(),
+            ],
+            None,
+        )
+        .unwrap();
+        let mut s_scoped = Scene::new();
+        scoped_cfg.fs_policy.apply_to_scene(&mut s_scoped);
+        let ok = handle_tool_call_with_policy(
+            &mut s_scoped,
+            "eval",
+            &json!({
+                "code": format!("a = load({:?})", in_obj.to_str().unwrap()),
+                "out": out_dir.join("sub/good.glb").to_str().unwrap(),
+            }),
+            &scoped_cfg.fs_policy,
+        );
+        assert!(!ok.is_error, "{}", ok.text);
+        assert!(out_dir.join("sub/good.glb").exists());
+
+        let esc_in = handle_tool_call_with_policy(
+            &mut s_scoped,
+            "eval",
+            &json!({ "code": format!("b = load({:?})", out_obj.to_str().unwrap()) }),
+            &scoped_cfg.fs_policy,
+        );
+        assert!(esc_in.is_error && esc_in.text.contains("escapes allowed directory"), "{}", esc_in.text);
+
+        let esc_out = handle_tool_call_with_policy(
+            &mut s_scoped,
+            "export",
+            &json!({ "path": other_dir.join("escape.glb").to_str().unwrap() }),
+            &scoped_cfg.fs_policy,
+        );
+        assert!(esc_out.is_error && esc_out.text.contains("escapes allowed directory"), "{}", esc_out.text);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

@@ -1,9 +1,12 @@
 //! Sculta-DSL: Compact EBNF-specified positional line-oriented modeling dialect.
 
 use sculta_core::boolean::BoolOp;
-use sculta_core::math::Vec3;
+use sculta_core::math::{Aabb, Vec3};
 use sculta_core::selector::{EdgeSelector, FaceSelector};
 use sculta_core::{PolyMesh, Scene};
+
+const MAX_BATCH_POINTS: usize = 512;
+const MAX_COMPACT_CSG_UNIONS: usize = 64;
 
 fn parse_f(s: &str, line: usize) -> Result<f64, String> {
     // `inf`, `nan` and `1e999` parse as f64 too: a non-finite operand or result is an error, not a value.
@@ -297,6 +300,11 @@ fn parse_prim(
                     if g.len() != 3 {
                         return Err(format!("line {line}: '@' placement expects 'x y z', got '{group}'"));
                     }
+                    if placements.len() >= MAX_BATCH_POINTS {
+                        return Err(format!(
+                            "line {line}: '@' placement count exceeds limit ({MAX_BATCH_POINTS})"
+                        ));
+                    }
                     placements.push(Vec3::new(
                         parse_f(g[0], line)?,
                         parse_f(g[1], line)?,
@@ -330,6 +338,56 @@ fn parse_prim(
 
 fn is_prim_kw(tok: &str) -> bool {
     matches!(tok, "box" | "cyl" | "cone" | "sph" | "sphere" | "tor" | "torus" | "rev" | "arc" | "tube" | "ext2")
+}
+
+fn place_or_union_placements(
+    base: PolyMesh,
+    placements: &[Vec3],
+    max_faces: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if placements.len() <= 1 {
+        let mut m = base;
+        if let Some(&p) = placements.first() {
+            if p.len_sq() > 1e-12 {
+                m.translate(p);
+            }
+        }
+        return Ok(m);
+    }
+    let mut acc = base.clone();
+    if placements[0].len_sq() > 1e-12 {
+        acc.translate(placements[0]);
+    }
+    let mut inst_bbs: Vec<Aabb> = Vec::with_capacity(placements.len());
+    inst_bbs.push(acc.aabb());
+    let mut csg_unions = 0usize;
+    for &p in &placements[1..] {
+        let mut inst = base.clone();
+        if p.len_sq() > 1e-12 {
+            inst.translate(p);
+        }
+        let ibb = inst.aabb();
+        if inst_bbs.iter().any(|b| b.overlaps(&ibb, 1e-5)) {
+            csg_unions += 1;
+            if csg_unions > MAX_COMPACT_CSG_UNIONS {
+                return Err(format!(
+                    "overlapping '@' CSG unions exceed limit ({MAX_COMPACT_CSG_UNIONS})"
+                ));
+            }
+            acc = sculta_core::boolean::boolean_op(&acc, &inst, BoolOp::Union, None, op_id)?;
+        } else {
+            acc.append_mesh(&inst);
+        }
+        if max_faces > 0 && acc.faces.len() > max_faces {
+            return Err(format!(
+                "multi-'@' placement exceeded face limit ({} > {max_faces})",
+                acc.faces.len()
+            ));
+        }
+        inst_bbs.push(ibb);
+    }
+    Ok(acc)
 }
 
 pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
@@ -399,11 +457,11 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
                     return Err(format!("line {line}: new requires ID prim..."));
                 }
                 let id = tokens[1];
-                let (mut mesh, _, placements) = parse_prim(scene, &tokens, 2, line)?;
-                if placements[0].len_sq() > 1e-12 {
-                    mesh.translate(placements[0]);
-                }
-                scene.set_part(id, mesh).map_err(|e| format!("line {line}: {e}"))?;
+                let (mesh, _, placements) = parse_prim(scene, &tokens, 2, line)?;
+                let op_id = scene.next_op();
+                let placed = place_or_union_placements(mesh, &placements, scene.max_faces_per_part, op_id)
+                    .map_err(|e| format!("line {line}: {e}"))?;
+                scene.set_part(id, placed).map_err(|e| format!("line {line}: {e}"))?;
             }
             "add" | "sub" | "int" => {
                 if tokens.len() < 3 {
@@ -545,11 +603,11 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
                 let id = tokens[1];
                 let mut reordered = vec![other];
                 reordered.extend_from_slice(&tokens[2..]);
-                let (mut mesh, _, placements) = parse_prim(scene, &reordered, 0, line)?;
-                if placements[0].len_sq() > 1e-12 {
-                    mesh.translate(placements[0]);
-                }
-                scene.set_part(id, mesh).map_err(|e| format!("line {line}: {e}"))?;
+                let (mesh, _, placements) = parse_prim(scene, &reordered, 0, line)?;
+                let op_id = scene.next_op();
+                let placed = place_or_union_placements(mesh, &placements, scene.max_faces_per_part, op_id)
+                    .map_err(|e| format!("line {line}: {e}"))?;
+                scene.set_part(id, placed).map_err(|e| format!("line {line}: {e}"))?;
             }
             other => {
                 return Err(format!(

@@ -1989,8 +1989,11 @@ pub fn export_mesh_bytes_with_unit(mesh: &PolyMesh, ext: &str, unit: Unit) -> Re
 /// `/Applications/Blender.app/Contents/MacOS/Blender`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), String> {
+    use std::fs::{DirBuilder, OpenOptions};
+    use std::io::Write;
     use std::process::Command;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -2008,22 +2011,83 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
         }
     }
 
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_glb = std::env::temp_dir().join(format!(
-        "sculta_blend_bridge_{}_{}.glb",
-        std::process::id(),
-        seq
-    ));
-    std::fs::write(&tmp_glb, glb_bytes)
-        .map_err(|e| format!("write temp glb {}: {e}", tmp_glb.display()))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let tmp_dir = {
+        let mut created = None;
+        for attempt in 0..8u64 {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let cand = std::env::temp_dir().join(format!(
+                "sculta_blend_bridge_{}_{}_{}_{}",
+                std::process::id(),
+                nanos ^ attempt.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                seq,
+                attempt
+            ));
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut b = DirBuilder::new();
+                b.mode(0o700);
+                b
+            };
+            #[cfg(not(unix))]
+            let builder = DirBuilder::new();
+            match builder.create(&cand) {
+                Ok(()) => {
+                    created = Some(cand);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "create private temp dir {}: {e}",
+                        cand.display()
+                    ));
+                }
+            }
+        }
+        created.ok_or_else(|| "failed to create unique private temp dir for Blender bridge".to_string())?
+    };
 
-    let py = format!(
-        "import bpy; bpy.ops.wm.read_factory_settings(use_empty=True); \
-         bpy.ops.import_scene.gltf(filepath={:?}); \
-         bpy.ops.wm.save_as_mainfile(filepath={:?})",
-        tmp_glb.to_string_lossy(),
-        abs_out.to_string_lossy()
+    let cleanup = || {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    };
+
+    let write_private_file = |path: &Path, bytes: &[u8]| -> Result<(), String> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(path)
+            .map_err(|e| format!("create private temp file {}: {e}", path.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("write private temp file {}: {e}", path.display()))?;
+        Ok(())
+    };
+
+    let tmp_glb = tmp_dir.join("input.glb");
+    let bridge_py = tmp_dir.join("bridge.py");
+    if let Err(e) = write_private_file(&tmp_glb, glb_bytes) {
+        cleanup();
+        return Err(e);
+    }
+    const BRIDGE_SCRIPT: &str = concat!(
+        "import sys, bpy\n",
+        "argv = sys.argv[sys.argv.index('--') + 1:]\n",
+        "bpy.ops.wm.read_factory_settings(use_empty=True)\n",
+        "bpy.ops.import_scene.gltf(filepath=argv[0])\n",
+        "bpy.ops.wm.save_as_mainfile(filepath=argv[1])\n",
     );
+    if let Err(e) = write_private_file(&bridge_py, BRIDGE_SCRIPT.as_bytes()) {
+        cleanup();
+        return Err(e);
+    }
 
     let candidates: Vec<String> = match std::env::var("BLENDER_BIN") {
         Ok(v) if !v.trim().is_empty() => vec![v],
@@ -2053,7 +2117,11 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
     let mut result = None;
     for bin in &candidates {
         match Command::new(bin)
-            .args(["--background", "--factory-startup", "--python-expr", &py])
+            .args(["--background", "--factory-startup", "--python"])
+            .arg(&bridge_py)
+            .arg("--")
+            .arg(&tmp_glb)
+            .arg(&abs_out)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -2064,7 +2132,7 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
                     match child.try_wait() {
                         Ok(Some(_)) => {
                             let output = child.wait_with_output().map_err(|e| {
-                                let _ = std::fs::remove_file(&tmp_glb);
+                                cleanup();
                                 format!("failed to read Blender bridge output ({bin}): {e}")
                             })?;
                             result = Some((bin.as_str(), output));
@@ -2074,7 +2142,7 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
                             if start.elapsed() >= timeout {
                                 let _ = child.kill();
                                 let _ = child.wait();
-                                let _ = std::fs::remove_file(&tmp_glb);
+                                cleanup();
                                 return Err(format!(
                                     "Blender .blend export timed out after {timeout_secs}s ({bin})"
                                 ));
@@ -2084,7 +2152,7 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
                         Err(e) => {
                             let _ = child.kill();
                             let _ = child.wait();
-                            let _ = std::fs::remove_file(&tmp_glb);
+                            cleanup();
                             return Err(format!("failed waiting on Blender bridge ({bin}): {e}"));
                         }
                     }
@@ -2096,12 +2164,12 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
                 continue;
             }
             Err(e) => {
-                let _ = std::fs::remove_file(&tmp_glb);
+                cleanup();
                 return Err(format!("failed to invoke Blender bridge ({bin}): {e}"));
             }
         }
     }
-    let _ = std::fs::remove_file(&tmp_glb);
+    cleanup();
 
     let Some((bin, output)) = result else {
         let tried = candidates.join(", ");

@@ -240,8 +240,19 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
         .unwrap_or("json")
         .trim_start_matches('.')
         .to_lowercase();
-    let size = req.get("size").and_then(|v| v.as_u64()).unwrap_or(512) as usize;
-    let part = req.get("part").and_then(|v| v.as_str());
+    let size = (req.get("size").and_then(|v| v.as_u64()).unwrap_or(512) as usize).clamp(128, 2048);
+    let part = req
+        .get("part")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let is_scene = req.get("scene").and_then(|v| v.as_bool()).unwrap_or(false);
+    let view = req
+        .get("view")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("quad");
 
     let mut scene = Scene::new();
     scene.strict_manifold = strict;
@@ -253,6 +264,8 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
     }
     scene.allow_fs_import = false; // Zero host filesystem access in multi-tenant server!
     scene.max_statements = 1_024;
+    scene.max_total_instances = 2_048;
+    scene.max_total_faces = 500_000;
 
     // Attach any uploaded in-memory base64 assets (for `load("item.glb")` inside scripts)
     if let Some(assets) = req.get("assets").and_then(|v| v.as_object()) {
@@ -296,16 +309,36 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
         return resp;
     }
 
-    let mesh = match scene.merged_mesh(part) {
-        Ok(m) => m,
-        Err(e) => return HttpResponse::json(422, "Unprocessable Entity", json!({ "ok": false, "error": e.to_string() })),
-    };
-    let inv = MeshInvariants::compute(&mesh);
-    let out_bytes = match format.as_str() {
-        "png" => sculta_core::render::render_quad_png_bytes(&mesh, size),
-        "svg" => sculta_core::render::render_blueprint_svg_string_with_unit(&mesh, part.unwrap_or("SCULTA PART"), scene.unit)
+    let (inv_wt, inv_nm, inv_verts, inv_faces, out_bytes) = if is_scene {
+        let wt = obs.parts.values().all(|i| i.watertight);
+        let nm: usize = obs.parts.values().map(|i| i.non_manifold_edges).sum();
+        let verts: usize = obs.parts.values().map(|i| i.verts).sum();
+        let faces: usize = obs.parts.values().map(|i| i.faces).sum();
+        let res = match format.as_str() {
+            "png" => scene.render_preview_scene_view_bytes(size, view),
+            "svg" => scene.export_blueprint_svg_scene_string().map(String::into_bytes),
+            other => scene.export_scene_bytes(other),
+        };
+        (wt, nm, verts, faces, res.map_err(|e| e.to_string()))
+    } else {
+        let mesh = match scene.merged_mesh(part) {
+            Ok(m) => m,
+            Err(e) => return HttpResponse::json(422, "Unprocessable Entity", json!({ "ok": false, "error": e.to_string() })),
+        };
+        let inv = MeshInvariants::compute(&mesh);
+        let res = match format.as_str() {
+            "png" => scene
+                .render_preview_view_bytes(part, size, view)
+                .map_err(|e| e.to_string()),
+            "svg" => sculta_core::render::render_blueprint_svg_string_with_unit(
+                &mesh,
+                part.unwrap_or("SCULTA PART"),
+                scene.unit,
+            )
             .map(|s| s.into_bytes()),
-        other => scene.export_mesh_bytes(&mesh, other),
+            other => scene.export_mesh_bytes(&mesh, other),
+        };
+        (inv.watertight, inv.non_manifold_edges, inv.verts, inv.faces, res)
     };
     match out_bytes {
         Ok(bytes) => HttpResponse {
@@ -314,10 +347,10 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
             content_type: content_type_for(&format),
             headers: vec![
                 ("X-Sculta-Exec-Ms".into(), format!("{:.2}", t0.elapsed().as_secs_f64() * 1000.0)),
-                ("X-Sculta-Watertight".into(), inv.watertight.to_string()),
-                ("X-Sculta-NonManifold".into(), inv.non_manifold_edges.to_string()),
-                ("X-Sculta-Verts".into(), inv.verts.to_string()),
-                ("X-Sculta-Faces".into(), inv.faces.to_string()),
+                ("X-Sculta-Watertight".into(), inv_wt.to_string()),
+                ("X-Sculta-NonManifold".into(), inv_nm.to_string()),
+                ("X-Sculta-Verts".into(), inv_verts.to_string()),
+                ("X-Sculta-Faces".into(), inv_faces.to_string()),
             ],
             body: bytes,
         },
@@ -810,5 +843,47 @@ mod tests {
         assert!(resp2.starts_with("HTTP/1.1 400 Bad Request\r\n"), "got: {resp2}");
 
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn eval_supports_scene_and_view_parameters() {
+        let code = "a = box(1,1,1)\nb = cyl(0.4, 2, at=(3,0,0))";
+        let resp_glb = handle_eval(
+            serde_json::to_vec(&json!({
+                "code": code,
+                "format": "glb",
+                "scene": true
+            }))
+            .unwrap()
+            .as_slice(),
+        );
+        assert_eq!(resp_glb.status, 200);
+        let parts = sculta_core::import::read_glb_parts(&resp_glb.body, None).unwrap();
+        assert_eq!(parts.len(), 2);
+
+        let resp_png = handle_eval(
+            serde_json::to_vec(&json!({
+                "code": code,
+                "format": "png",
+                "scene": true,
+                "view": "iso",
+                "size": 128
+            }))
+            .unwrap()
+            .as_slice(),
+        );
+        assert_eq!(resp_png.status, 200);
+        assert!(resp_png.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let bad_view = handle_eval(
+            serde_json::to_vec(&json!({
+                "code": code,
+                "format": "png",
+                "view": "invalid_view"
+            }))
+            .unwrap()
+            .as_slice(),
+        );
+        assert_eq!(bad_view.status, 400);
     }
 }

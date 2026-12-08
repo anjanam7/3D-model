@@ -607,3 +607,28 @@ fn gpu_batch_round_trip_preserves_each_world_space_box() {
         assert!((actual.min - expected.min).len() < 1e-5 && (actual.max - expected.max).len() < 1e-5);
     }
 }
+
+#[test]
+fn track4_compact_multi_at_new_and_batch_limit() {
+    let mut scene = Scene::new();
+    let obs = eval_script(
+        &mut scene,
+        Dialect::Compact,
+        "new pillars cyl 0.5 2 @ 0 0 0 , 3 0 0 , 6 0 0\nbox sh 1 1 1 @ 0 4 0 , 2 4 0",
+    )
+    .expect("multi-@ compact script");
+    assert!(obs.ok, "{}", obs.text);
+    assert_eq!(
+        MeshInvariants::compute(scene.get_part("pillars").expect("pillars")).components,
+        3
+    );
+    assert_eq!(
+        MeshInvariants::compute(scene.get_part("sh").expect("sh")).components,
+        2
+    );
+
+    // >512 '@' points rejected with MAX_BATCH_POINTS error
+    let pts: Vec<String> = (0..513).map(|i| format!("{i} 0 0")).collect();
+    let too_many = format!("new b box 0.2 0.2 0.2 @ {}", pts.join(" , "));
+    assert!(eval_script(&mut scene, Dialect::Compact, &too_many).is_err());
+}
