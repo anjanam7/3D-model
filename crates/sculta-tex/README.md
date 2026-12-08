@@ -2,12 +2,20 @@
 
 `sculta-tex` is an optional companion crate, CLI binary, and stdio MCP server for [Sculta](../../README.md) (following the same opt-in workspace pattern as [`sculta-print`](../sculta-print/) and [`sculta-cad`](../sculta-cad/)). It is **excluded from `workspace.default-members`**, so core `sculta`, `sculta-mcp`, and `sculta.wasm` incur **0 bytes** of binary overhead, **0 tokens** of core MCP schema overhead, and **0 new external crates**.
 
+| Sci-Fi Crate (Panel Lines + Edge Wear) | Damascus Steel + Carbon Weave + Hex |
+|---|---|
+| ![Sci-Fi Crate](assets/01_scifi_crate.png) | ![Damascus Carbon Hub](assets/02_damascus_carbon.png) |
+
+| Mossy Brick Pillar (Triplanar Bricks + Top Moss) | Oxidized Verdigris Bronze Gear (Cavity Patina) |
+|---|---|
+| ![Mossy Brick Pillar](assets/03_mossy_brick_pillar.png) | ![Verdigris Bronze Gear](assets/04_verdigris_bronze_gear.png) |
+
 ## Architecture
 
 | Module | Capability |
 |---|---|
 | `tangent` | Pure-Rust MikkTSpace-style per-corner tangent generator (`TANGENT` `VEC4<f32>`, angle-weighted, seam-split, right-handed glTF 2.0 convention). |
-| `baker` | UV-space geometry map baker rasterizing object-space `position`, smooth `normal`, `tangent`, BVH hemisphere-raytraced Ambient Occlusion (`ao`), exact 3D feature-edge distance `edge_wear` & `cavity`, normalized `height_z`, plus multi-pass UV island margin dilation. |
+| `baker` | UV-space geometry map baker rasterizing object-space `position`, smooth `normal`, `tangent`, BVH hemisphere-raytraced Ambient Occlusion (`ao`, including cross-part scene contact shadows), exact 3D feature-edge distance `edge_wear` & `cavity`, normalized `height_z`, plus multi-pass UV island margin dilation. |
 | `noise` | Deterministic 3D object-space Perlin gradient, FBM, ridged multifractal, domain-warped FBM, 3D Worley/Voronoi cellular, anisotropic brushed grain, and micro-scratches (zero UV seams). |
 | `materials` | 10 composable geometry-aware PBR smart material presets (`rusted_steel`, `painted_metal`, `brushed_steel`, `weathered_copper`, `anodized_aluminum`, `rally_paint`, `cast_iron`, `concrete`, `oak_wood`, `rubber_tire`) plus `generate_pbr_from_shader` synthesizing sRGB Albedo, packed glTF ORM (`R=AO, G=Roughness, B=Metallic`), and finite-difference tangent-space Normal maps. |
 | `dsl` | **Tex-Pipe**: AST-compiled, zero-allocation-per-texel programmable 3D PBR material language (in Sculta-Pipe style) supporting custom liveries, stripes, carbon-fiber weaves, masonry bricks, hex knurling, panel seams, and geometry-driven masks. |
