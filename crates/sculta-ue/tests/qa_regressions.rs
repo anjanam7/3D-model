@@ -3,7 +3,7 @@ use sculta_core::primitives::{make_box, make_extrude_2d};
 use sculta_core::units::Unit;
 use sculta_core::Scene;
 use sculta_lang::{eval_script, Dialect};
-use sculta_ue::compile::{compile_mesh, compile_scene};
+use sculta_ue::compile::{compile_mesh, compile_scene, compile_scene_part};
 use sculta_ue::glb::GlbEmitter;
 use sculta_ue::hygiene::srgb_to_linear;
 use sculta_ue::usda::emit_usda_string;
@@ -117,6 +117,40 @@ fn merged_normals_follow_each_part_when_names_sort_differently() {
     let normals = analyze("a_flat", "z_smooth");
     assert_eq!(normals, analyze("z_flat", "a_smooth"));
     assert_eq!(normals.map(|side| side.len()), [72, 48]);
+}
+
+#[test]
+fn scene_smoothing_default_applies_without_overwriting_part_shading() {
+    let mut scene = Scene::new();
+    eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        "flat()\na_implicit=cyl(0.5,1,segs=12,at=(-1,0,0))\n\
+         z_smooth=cyl(0.5,1,segs=12,at=(1,0,0))|smooth(angle=45)",
+    )
+    .expect("build mixed-shading scene");
+    let mut cfg = UeExportConfig::for_profile("shading", ExportProfile::Nanite);
+    cfg.collision.mode = CollisionMode::None;
+    cfg.pivot = PivotMode::Origin;
+    let compiled = compile_scene(&scene, &cfg).expect("compile the merged scene");
+    let named = ["a_implicit", "z_smooth"].map(|name| {
+        compile_scene_part(&scene, name, &cfg).expect("compile a named part")
+    });
+    let vertex_count = |asset: &CompiledAsset| {
+        asset.lods[0]
+            .primitives
+            .iter()
+            .map(|primitive| primitive.positions.len())
+            .sum::<usize>()
+    };
+    let counts = [vertex_count(&named[0]), vertex_count(&named[1])];
+    assert!(counts[0] > counts[1], "flat shading separates corner normals");
+    assert_eq!(vertex_count(&compiled), counts.iter().sum::<usize>());
+    cfg.merge_scene = false;
+    assert_eq!(
+        vertex_count(&compile_scene(&scene, &cfg).expect("compile last part")),
+        counts[1]
+    );
 }
 
 #[test]

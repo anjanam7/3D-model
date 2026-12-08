@@ -2,7 +2,7 @@
 
 use crate::PivotMode;
 use sculta_core::math::Vec3;
-use sculta_core::mesh::{Face, Material, PolyMesh};
+use sculta_core::mesh::{Face, Material, Pivot, PolyMesh};
 
 use std::sync::Arc;
 
@@ -268,10 +268,7 @@ pub fn compute_pivot_offset_zup(mesh: &PolyMesh, mode: PivotMode) -> Vec3 {
     }
     match mode {
         PivotMode::Keep | PivotMode::Origin => Vec3::ZERO,
-        PivotMode::BottomCenter => {
-            let (min, max) = aabb_vec3(&mesh.verts);
-            Vec3::new(-0.5 * (min.x + max.x), -0.5 * (min.y + max.y), -min.z)
-        }
+        PivotMode::BottomCenter => -Pivot::Base.resolve(mesh),
         PivotMode::Corner => {
             let (min, _) = aabb_vec3(&mesh.verts);
             Vec3::new(-min.x, -min.y, -min.z)

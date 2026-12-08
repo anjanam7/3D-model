@@ -19,6 +19,7 @@ use crate::{
     CompiledAsset, CompiledLod, CompiledMaterial, CompiledPrimitive, DiagLevel, Diagnostic,
     ExportProfile, UeExportConfig, UvMode,
 };
+use sculta_core::export_opts::{effective_smoothing, ExportSettings};
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::{edge_key, Material, PolyMesh};
@@ -70,16 +71,11 @@ pub fn compile_scene(scene: &Scene, cfg: &UeExportConfig) -> Result<CompiledAsse
         return Err("scene has no parts to compile".into());
     }
     if !cfg.merge_scene {
-        if let Some(target_name) = scene.last_part_name() {
-            let mesh = scene.get_part(target_name).map_err(|e| e.to_string())?;
-            return compile_mesh(mesh, scene.unit, cfg);
-        }
-        if let Some(last_name) = names.last() {
-            let mesh = scene.get_part(last_name).map_err(|e| e.to_string())?;
-            return compile_mesh(mesh, scene.unit, cfg);
+        if let Some(name) = scene.last_part_name().or_else(|| names.last().map(String::as_str)) {
+            return compile_scene_part(scene, name, cfg);
         }
         let merged = scene.merged_scene_mesh().map_err(|e| e.to_string())?;
-        return compile_mesh(&merged, scene.unit, cfg);
+        return compile_mesh_with_parts(&merged, scene.unit, cfg, &[], false, &scene.export_settings);
     }
     let mut parts: Vec<(&str, &Arc<PolyMesh>)> = Vec::with_capacity(names.len());
     for n in &names {
@@ -92,7 +88,17 @@ pub fn compile_scene(scene: &Scene, cfg: &UeExportConfig) -> Result<CompiledAsse
     } else {
         scene.merged_scene_mesh().map_err(|e| e.to_string())?
     };
-    compile_mesh_with_parts(&merged, scene.unit, cfg, &parts, normalize_parts)
+    compile_mesh_with_parts(&merged, scene.unit, cfg, &parts, normalize_parts, &scene.export_settings)
+}
+
+/// Compile a named part with the source scene's shading defaults.
+pub fn compile_scene_part(
+    scene: &Scene,
+    name: &str,
+    cfg: &UeExportConfig,
+) -> Result<CompiledAsset, String> {
+    let mesh = scene.get_part(name).map_err(|e| e.to_string())?;
+    compile_mesh_with_parts(mesh, scene.unit, cfg, &[], false, &scene.export_settings)
 }
 
 fn material_name(name: &str) -> String {
@@ -106,7 +112,7 @@ pub fn compile_mesh(
     unit: Unit,
     cfg: &UeExportConfig,
 ) -> Result<CompiledAsset, String> {
-    compile_mesh_with_parts(input, unit, cfg, &[], false)
+    compile_mesh_with_parts(input, unit, cfg, &[], false, &ExportSettings::default())
 }
 
 fn compile_mesh_with_parts(
@@ -115,6 +121,7 @@ fn compile_mesh_with_parts(
     cfg: &UeExportConfig,
     parts: &[(&str, &Arc<PolyMesh>)],
     normalized_parts: bool,
+    settings: &ExportSettings,
 ) -> Result<CompiledAsset, String> {
     validate_mesh_inputs(input)?;
     let mut diags: Vec<Diagnostic> = Vec::new();
@@ -123,6 +130,7 @@ fn compile_mesh_with_parts(
 
     // 1. Outward-winding normalization & strict solid invariant gate
     let mut work = input.clone();
+    (work.smooth_angle_deg, work.weighted_normals) = effective_smoothing(input, settings);
     let flipped_mesh = work.ensure_outward_winding();
     if flipped_mesh {
         diags.push(Diagnostic {
@@ -270,7 +278,14 @@ fn compile_mesh_with_parts(
     // before projecting normals onto the lower LODs.
     let mut lod0_normals = Vec::with_capacity(work.faces.len());
     for (_, part) in parts {
-        let mut normals = part.compute_corner_normals();
+        let smoothing = effective_smoothing(part, settings);
+        let mut normals = if smoothing == (part.smooth_angle_deg, part.weighted_normals) {
+            part.compute_corner_normals()
+        } else {
+            let mut adjusted = (***part).clone();
+            (adjusted.smooth_angle_deg, adjusted.weighted_normals) = smoothing;
+            adjusted.compute_corner_normals()
+        };
         if flipped_mesh ^ (normalized_parts && part.signed_volume() < 0.0) {
             for face in &mut normals {
                 face.reverse();

@@ -13,6 +13,8 @@ target/release/sculta-ue verify SM_Crate.glb --profile classic --strict --json
 
 Export merges named parts into one multi-material asset by default and preserves their authored shading. Use `--last-part` to export the last assigned part. `--pivot bottom-center` grounds the asset at its horizontal centre, `corner` anchors the minimum corner, and `origin` preserves the authored origin. `--uv0 box` uses a 100 cm repeat by default. Set `--uv-period-cm` to change the physical repeat or use `--uv0 lscm` or `--uv0 preserve`.
 
+Scene-wide `smooth(angle)` or `flat()` supplies the shading default for parts that use Sculta's built-in settings. The Unreal pivot comes from the add-on's `--pivot` option and is baked into the mesh and collision coordinates.
+
 | Profile | LOD ratios | Lightmap UV1 | Collision hull limit |
 |---|---|---|---|
 | `classic` (default) | 1.0, 0.50, 0.25, 0.12 | 128 px | 32 |
