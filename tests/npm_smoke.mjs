@@ -322,21 +322,31 @@ section(flange, 0.0)
   );
 
   // Issue #84: strict invariant violation exits with status 3 (while syntax error exits 1)
+  // Issue #84: strict invariant violation exits with status 3 (while syntax error exits 1).
+  // Spindle torus is rejected earlier as a named input error (exit 1).
   let strictFailCode = 0;
   try {
-    execFileSync(process.execPath, [cli, "eval", "--strict", "-"], { input: "a = torus(0.5, 1)\n", stdio: "pipe" });
+    execFileSync(process.execPath, [cli, "eval", "--strict", "-"], { input: "a = sphere(1) | add(sphere(1, at=(2, 0, 0)))\n", stdio: "pipe" });
   } catch (err) {
     strictFailCode = err.status;
   }
   assert.equal(strictFailCode, 3, "strict invariant violation must exit with code 3");
 
   const strictJson = spawnSync(process.execPath, [cli, "eval", "--strict", "--json", "-"], {
-    input: "a = torus(0.5, 1)\n", encoding: "utf-8",
+    input: "a = sphere(1) | add(sphere(1, at=(2, 0, 0)))\n", encoding: "utf-8",
   });
   assert.equal(strictJson.status, 3, strictJson.stderr);
   const strictError = JSON.parse(strictJson.stdout);
   assert.equal(strictError.ok, false);
   assert.match(strictError.error, /invariant violation/);
+
+  let spindleCode = 0;
+  try {
+    execFileSync(process.execPath, [cli, "eval", "--strict", "-"], { input: "a = torus(0.5, 1)\n", stdio: "pipe" });
+  } catch (err) {
+    spindleCode = err.status;
+  }
+  assert.equal(spindleCode, 1, "spindle torus must exit with code 1 (named input error)");
 
   let syntaxErrCode = 0;
   try {
@@ -544,7 +554,7 @@ section(flange, 0.0)
   assert.ok(lintText.includes("OK lint: 0 findings"), lintText);
   // Verify auto-critique piggybacks onto MCP eval when an intersection is introduced
   const clashText = mcpResponses[9].result.content[0].text;
-  assert.ok(clashText.includes("lint[WARN|PART_INTERSECTION]"), clashText);
+  assert.ok(clashText.includes("lint[INFO|PART_INTERSECTION]"), clashText);
   // Verify progressive-topic op error includes inline usage hint
   assert.equal(mcpResponses[10].result.isError, true);
   assert.ok(mcpResponses[10].result.content[0].text.includes("(usage: solidify(t, offset=-1.0, open_top=false))"), mcpResponses[10].result.content[0].text);
@@ -595,7 +605,7 @@ section(flange, 0.0)
   assert.ok(!w1.includes("lint["), `expected 0 auto-lint warnings on clean DAG+text3d scene, got:\n${w1}`);
   assert.ok(w1.includes("note: scene includes") && w1.includes("consumed helper"), `expected --scene helper note, got:\n${w1}`);
   const w2 = wasmParity[2].result.content[0].text;
-  assert.ok(w2.includes("lint[WARN|PART_INTERSECTION]"), `expected auto-lint clash, got:\n${w2}`);
+  assert.ok(w2.includes("lint[INFO|PART_INTERSECTION]"), `expected auto-lint clash, got:\n${w2}`);
 
   const nativeMcp = join(ROOT, "target", "release", "sculta-mcp");
   if (existsSync(nativeMcp)) {
@@ -604,7 +614,7 @@ section(flange, 0.0)
     const n2 = nativeParity[2].result.content[0].text;
     assert.ok(!n1.includes("lint["), `native mismatch:\n${n1}`);
     assert.ok(n1.includes("note: scene includes") && n1.includes("consumed helper"), `native missing helper note:\n${n1}`);
-    assert.ok(n2.includes("lint[WARN|PART_INTERSECTION]"), `native missing clash:\n${n2}`);
+    assert.ok(n2.includes("lint[INFO|PART_INTERSECTION]"), `native missing clash:\n${n2}`);
   }
   // Issue #144, #168, #171: tagless rollback, stale render preserved on PNG write error, clamped preview size text
   const mcpRegDir = join(tmp, "mcp-regressions");
