@@ -384,8 +384,6 @@ fn compile_mesh_with_parts(
         lod_ratios.clear();
     }
 
-    let box_uv_scale = (cfg.uv_mode == UvMode::BoxProj)
-        .then(|| scale * f64::from(cfg.uv_units_per_meter.max(1e-4)));
     let mut next_lod_level = 1u8;
     let mut prev_lod_tris = lod0_tri_count;
     for &ratio in &lod_ratios {
@@ -420,7 +418,7 @@ fn compile_mesh_with_parts(
             dec_uv1_faces.as_deref(),
             &lod0_tris,
             scale,
-            box_uv_scale,
+            cfg,
         );
         if dec_corners.is_empty() {
             continue;
@@ -1637,16 +1635,44 @@ fn project_corner_in_island(
     (uv0, proj_n)
 }
 
+fn has_uv_area(uv: [[f32; 2]; 3]) -> bool {
+    let [a, b, c] = uv.map(|p| p.map(f64::from));
+    uv.iter().flatten().all(|v| v.is_finite()) && uv_orient2d(a, b, c).abs() > 1e-12
+}
+
+/// Extend a source chart linearly across its edge instead of clamping each
+/// reduced corner to the nearest point inside the chart.
+fn extrapolate_uv0(seed: &Lod0Tri, points: [[f32; 3]; 3]) -> Option<[[f32; 2]; 3]> {
+    let vec = |[x, y, z]: [f32; 3]| Vec3::new(x.into(), y.into(), z.into());
+    let [a, b, c] = seed.p.map(vec);
+    let ab = b - a;
+    let ac = c - a;
+    let normal = ab.cross(ac);
+    let area_sq = normal.len_sq();
+    if !area_sq.is_finite() || area_sq <= 1e-24 {
+        return None;
+    }
+    let [u0, u1, u2] = seed.uv0.map(|p| p.map(f64::from));
+    let uv = points.map(|p| {
+        let ap = vec(p) - a;
+        let v = ap.cross(ac).dot(normal) / area_sq;
+        let w = ab.cross(ap).dot(normal) / area_sq;
+        [0, 1].map(|i| (u0[i] + v * (u1[i] - u0[i]) + w * (u2[i] - u0[i])) as f32)
+    });
+    has_uv_area(uv).then_some(uv)
+}
+
 fn build_tri_soup_projected(
     mesh: &PolyMesh,
     normals: &[Vec<Vec3>],
     uv1_faces: Option<&[Vec<[f32; 2]>]>,
     lod0_tris: &[Lod0Tri],
     scale: f64,
-    box_uv_scale: Option<f64>,
+    cfg: &UeExportConfig,
 ) -> Vec<TriCorner> {
     let mut corners = Vec::with_capacity(mesh.faces.len() * 6);
-    let uv0_packed = box_uv_scale.is_none();
+    let uv0_packed = cfg.uv_mode != UvMode::BoxProj;
+    let box_uv_scale = scale * f64::from(cfg.uv_units_per_meter.max(1e-4));
     for (fi, f) in mesh.faces.iter().enumerate() {
         let face_n = zup_to_yup_dir(mesh.face_normal(fi));
         let uv1_f = uv1_faces.and_then(|fs| fs.get(fi));
@@ -1700,18 +1726,20 @@ fn build_tri_soup_projected(
                     uv1,
                 });
             }
-            if let Some(uv_scale) = box_uv_scale {
-                let tri = &mut corners[first_corner..];
-                let a = tri[0].uv0.map(f64::from);
-                let b = tri[1].uv0.map(f64::from);
-                let c = tri[2].uv0.map(f64::from);
-                // Decimation can place corners beyond an island's edge, where
-                // closest-point transfer clamps them to the same UV line.
-                if uv_orient2d(a, b, c).abs() <= 1e-12 {
-                    let face_uvs = box_project_face(mesh, fi, uv_scale);
-                    for (corner, ci) in tri.iter_mut().zip([c0, c1, c2]) {
-                        corner.uv0 = face_uvs[ci];
-                    }
+            let tri = &mut corners[first_corner..];
+            if !has_uv_area([tri[0].uv0, tri[1].uv0, tri[2].uv0]) {
+                let mut uv = None;
+                if uv0_packed {
+                    uv = lod0_tris
+                        .get(seed_ti)
+                        .and_then(|seed| extrapolate_uv0(seed, [p0, p1, p2]));
+                }
+                let resolved = uv.unwrap_or_else(|| {
+                    let face_uvs = box_project_face(mesh, fi, box_uv_scale);
+                    [c0, c1, c2].map(|ci| face_uvs[ci])
+                });
+                for (corner, uv) in tri.iter_mut().zip(resolved) {
+                    corner.uv0 = uv;
                 }
             }
         }

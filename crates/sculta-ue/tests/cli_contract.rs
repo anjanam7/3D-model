@@ -99,31 +99,35 @@ fn both_formats_and_split_lods_share_deterministic_manifest() {
 }
 
 #[test]
-fn collapsed_box_uv_projection_is_rebuilt_in_lowest_lod() {
-    let fixture = Fixture::new();
-    std::fs::write(
-        fixture.0.join("ring.sculta"),
-        "units(\"cm\")\nring = torus(54,16) | smooth(angle=45)",
-    )
-    .unwrap();
-    let output = fixture.run(&[
-        "export",
-        "ring.sculta",
-        "--out",
-        "ring.glb",
-        "--usd",
-        "ring.usda",
-        "--split-lods",
-        "--strict",
-        "--json",
-    ]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let manifest: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(manifest["parts"][0]["lods"].as_array().unwrap().len(), 4);
+fn collapsed_uv_projection_is_repaired_in_lowest_lod() {
+    for (mode, model) in [
+        ("box", "a=torus(0.54,0.16)|smooth(angle=45)"),
+        ("preserve", "a=torus(0.54,0.16)|smooth(angle=45)"),
+        ("lscm", "a=gear(12,module=0.08,h=0.2,bore=0.15)"),
+    ] {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.0.join("part.sculta"), model).unwrap();
+        let output = fixture.run(&[
+            "export",
+            "part.sculta",
+            "--out",
+            "part.glb",
+            "--usd",
+            "part.usda",
+            "--split-lods",
+            "--uv0",
+            mode,
+            "--strict",
+            "--json",
+        ]);
+        assert!(
+            output.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let manifest: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(manifest["parts"][0]["lods"].as_array().unwrap().len(), 4);
+    }
 }
 
 #[test]
