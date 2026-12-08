@@ -220,7 +220,8 @@ fn gather(meshes: &[&PolyMesh]) -> (Vec<Tri>, Vec<Mat>, Vec<String>) {
                 tris.push(Tri {
                     p: corners.map(|ci| m.verts[f.verts[ci]]),
                     n: corners.map(|ci| normals[fi][ci]),
-                    uv: corners.map(|ci| if has_uv { f.uvs[ci] } else { [0.0, 0.0] }),
+                    // Stored UVs are V-up; image rows run top-down, as in glTF.
+                    uv: corners.map(|ci| if has_uv { [f.uvs[ci][0], 1.0 - f.uvs[ci][1]] } else { [0.0, 0.0] }),
                     mat: base_slot + (f.mat_id as usize).min(n_mats.saturating_sub(1)),
                 });
             }

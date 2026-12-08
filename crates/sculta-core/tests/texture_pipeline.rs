@@ -57,6 +57,51 @@ fn glb_round_trip_keeps_uvs_textures_and_emissive() {
     assert!(back.smooth_angle_deg.is_some(), "imported glTF with normals stays smooth-shaded");
 }
 
+/// Every `TEXCOORD_0` value written to a GLB file, sorted.
+fn glb_texcoords(glb: &[u8]) -> Vec<[f32; 2]> {
+    let jl = u32::from_le_bytes(glb[12..16].try_into().expect("GLB header")) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jl]).expect("GLB JSON");
+    let bin = &glb[20 + jl + 8..];
+    let mut out = Vec::new();
+    for mesh in doc["meshes"].as_array().expect("meshes") {
+        for prim in mesh["primitives"].as_array().expect("primitives") {
+            let Some(a) = prim["attributes"]["TEXCOORD_0"].as_u64() else { continue };
+            let acc = &doc["accessors"][a as usize];
+            assert_eq!(acc["componentType"], 5126, "float UVs");
+            let bv = &doc["bufferViews"][acc["bufferView"].as_u64().expect("bufferView") as usize];
+            let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+            let stride = bv["byteStride"].as_u64().unwrap_or(8) as usize;
+            for i in 0..acc["count"].as_u64().expect("count") as usize {
+                let f = |k: usize| f32::from_le_bytes(bin[off + i * stride + 4 * k..][..4].try_into().expect("f32"));
+                out.push([f(0), f(1)]);
+            }
+        }
+    }
+    out.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    out
+}
+
+#[test]
+fn glb_uvs_are_written_v_down_and_survive_reimport_unflipped() {
+    let m = textured_sphere(); // unwrap UVs are V-up
+    let glb = write_glb_bytes(&m, true).unwrap();
+    let file = glb_texcoords(&glb);
+    assert!(!file.is_empty());
+    // The file holds glTF's v-down values: every stored V-up corner appears as 1 - v.
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5;
+    for f in &m.faces {
+        for uv in &f.uvs {
+            let want = [uv[0], 1.0 - uv[1]];
+            assert!(file.iter().any(|&t| near(t, want)), "{uv:?} not written as {want:?}");
+        }
+    }
+    // Import turns them back to V-up, so a second export writes the same file values
+    // (a texture must not flip upside down on every load/save).
+    let again = glb_texcoords(&write_glb_bytes(&read_glb_bytes(&glb).unwrap(), true).unwrap());
+    assert_eq!(again.len(), file.len());
+    assert!(again.iter().zip(&file).all(|(&a, &b)| near(a, b)));
+}
+
 #[test]
 fn uv_decimation_keeps_uvs_inside_the_atlas_and_stays_watertight() {
     let m = read_glb_bytes(&write_glb_bytes(&textured_sphere(), true).unwrap()).unwrap();
