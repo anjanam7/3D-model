@@ -52,7 +52,7 @@ function buildToolsSchema(specPipe) {
         properties: {
           topic: {
             type: "string",
-            enum: ["deform", "curves", "uv", "remesh", "scene", "render"],
+            enum: ["deform", "curves", "uv", "normals", "remesh", "scene", "render"],
             description: "Spec topic.",
           },
           part: { type: "string" },
@@ -207,8 +207,10 @@ async function exportSinglePath(session, p, { part, isScene, size, view }) {
     return [`OK drew engineering blueprint '${p}' [${ms.toFixed(2)}ms]`, null];
   }
   const inv = session.invariants(part);
+  const volume = Number(inv.volume);
+  const volumeText = volume > 0 && volume < 0.001 ? volume.toExponential(2) : volume.toFixed(3);
   return [
-    `OK exported '${p}' V=${inv.verts} F=${inv.faces} WT=${inv.watertight ? "ok" : "BAD"} NM=${inv.non_manifold_edges} vol=${Number(inv.volume).toFixed(3)}`,
+    `OK exported '${p}' V=${inv.verts} F=${inv.faces} WT=${inv.watertight ? "ok" : "BAD"} NM=${inv.non_manifold_edges} vol=${volumeText}`,
     null,
   ];
 }
@@ -220,6 +222,13 @@ function multiPartSingleExportNote(session, part, isScene) {
   if (count <= 1) return null;
   const last = sync.last_part || "last";
   return `NOTE: exported last part '${last}' only (parts=${count}); pass scene=true for all parts`;
+}
+
+function consumedHelperExportNote(session, isScene) {
+  if (!isScene) return null;
+  const helpers = session.syncStatus().consumed_helpers;
+  if (!Array.isArray(helpers) || helpers.length === 0) return null;
+  return `note: scene includes ${helpers.length} consumed helper(s) [${helpers.join(", ")}]; prefix with '_' or del() to omit`;
 }
 
 async function preloadLocalAssets(session, code) {
@@ -276,6 +285,8 @@ async function handleToolCall(engine, session, name, args) {
       }
       const note = multiPartSingleExportNote(session, part, isScene);
       if (note) lines.push(note);
+      const helperNote = consumedHelperExportNote(session, isScene);
+      if (helperNote) lines.push(helperNote);
       return [false, lines.join("\n"), pngs];
     }
     if (name === "inspect") {
@@ -316,6 +327,8 @@ async function handleToolCall(engine, session, name, args) {
       }
       const note = multiPartSingleExportNote(session, part, isScene);
       if (note) lines.push(note);
+      const helperNote = consumedHelperExportNote(session, isScene);
+      if (helperNote) lines.push(helperNote);
       return [false, lines.join("\n"), pngs];
     }
     return [true, `ERR: unknown tool '${name}' (valid: eval, inspect, tx, export)`, []];

@@ -1,6 +1,6 @@
 ---
 name: forma
-description: Create, modify, inspect, render, and export watertight 3D polyhedral models in milliseconds using Forma (a ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D modeling engine). Use whenever a task involves 3D mesh/CAD generation, mechanical parts, gears, enclosures, brackets, threads, lofts, pipes, booleans, .glb/faceted .step/.3mf/.stl/.obj/.blend export, 4-view .png studio previews, dimensioned .svg engineering blueprints, or headless clean-up and review of imported game assets (textured or rigged .glb: trims, caps, mirroring, recolours, single-camera stills, turntables and animation clips as MP4).
+description: Create, modify, inspect, render, and export watertight 3D polyhedral models in milliseconds using Forma (a ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D modeling engine). Use whenever a task involves 3D mesh/CAD generation, mechanical parts, gears, enclosures, brackets, threads, lofts, pipes, booleans, .glb/analytic B-Rep .step/.3mf/.stl/.obj/.blend export, 4-view .png studio previews, dimensioned .svg engineering blueprints, or headless clean-up and review of imported game assets (textured or rigged .glb: trims, caps, mirroring, recolours, single-camera stills, turntables and animation clips as MP4).
 ---
 
 # Forma — Headless 3D Modeling Skill

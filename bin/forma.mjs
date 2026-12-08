@@ -48,9 +48,10 @@ function printHelp() {
   );
 }
 
+class UsageError extends Error {}
+
 function usageErr(msg) {
-  process.stderr.write(`ERR: ${msg}\n`);
-  process.exit(2);
+  throw new UsageError(msg);
 }
 
 function requireVal(args, i, flag, hint) {
@@ -209,6 +210,14 @@ async function main() {
         `NOTE: scene has ${totalObjs} objects, but exported/rendered only the last part because --scene was not set. Pass --scene to export/render all ${totalObjs} objects together.\n`
       );
     }
+    if (exportScene && wroteAny) {
+      const helpers = session.syncStatus().consumed_helpers;
+      if (Array.isArray(helpers) && helpers.length > 0) {
+        process.stderr.write(
+          `NOTE: --scene includes ${helpers.length} consumed helper part(s) [${helpers.join(", ")}]; prefix helpers with '_' or call del() to omit them from multi-part exports.\n`
+        );
+      }
+    }
 
     if (outPath) {
       const ext = extname(outPath).replace(/^\./, "").toLowerCase();
@@ -252,19 +261,17 @@ async function main() {
       }
     }
     if (strict && !obs.ok) {
-      process.exit(3);
+      process.exitCode = 3;
     }
   } catch (err) {
+    if (err instanceof UsageError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     if (asJson) {
       process.stdout.write(JSON.stringify({ ok: false, error: msg }) + "\n");
     } else {
       process.stderr.write(`ERR: ${msg}\n`);
     }
-    if (strict && msg.includes("invariant violation on '")) {
-      process.exit(3);
-    }
-    process.exit(1);
+    process.exitCode = strict && msg.includes("invariant violation on '") ? 3 : 1;
   } finally {
     session.free();
   }
@@ -272,5 +279,6 @@ async function main() {
 
 main().catch((err) => {
   process.stderr.write(`ERR: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exit(1);
+  // Let Node finish closing the redirected streams, including on Windows.
+  process.exitCode = err instanceof UsageError ? 2 : 1;
 });

@@ -158,6 +158,10 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 }
                 let s: String = chars[start..i].iter().collect();
                 let v: f64 = s.parse().map_err(|_| format!("line {line}: invalid number '{s}'"))?;
+                // `1e999` parses fine but overflows to inf, which would leak into geometry and exports.
+                if !v.is_finite() {
+                    return Err(format!("line {line}: non-finite number '{s}' (out of range)"));
+                }
                 out.push((Tok::Num(v), line));
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
@@ -296,12 +300,53 @@ fn whole_int(v: f64, ctx: &str) -> Result<i64, String> {
     }
 }
 
+/// Orients a z-axis primitive (cyl/cone/pipe) along `axis=` x, y or z in any case (default z).
+/// Any other value is an error, never a silent z.
+fn orient_along_axis(m: &mut PolyMesh, axis: Option<&Val>, ctx: &str) -> Result<(), String> {
+    match axis {
+        None => {}
+        Some(Val::Str(s)) => match s.to_lowercase().as_str() {
+            "x" => m.rotate_deg(0.0, 90.0, 0.0),
+            "y" => m.rotate_deg(90.0, 0.0, 0.0),
+            "z" => {}
+            _ => return Err(format!("{ctx}: invalid axis '{s}' (use x, y, z)")),
+        },
+        // A bare x, y or z that names a variable or part arrives here as that value.
+        Some(v) => {
+            let got = match v {
+                Val::Num(n) => n.to_string(),
+                Val::Bool(b) => b.to_string(),
+                Val::List(_) => "a list".into(),
+                _ => "a mesh".into(),
+            };
+            return Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"));
+        }
+    }
+    Ok(())
+}
+
 fn check_finite(v: f64, ctx: &str) -> Result<f64, String> {
     if v.is_finite() {
         Ok(v)
     } else {
         Err(format!("{ctx}: non-finite numeric result ({v})"))
     }
+}
+
+/// The axis of radial and deform, given by keyword or position: z when absent, else the first
+/// letter of a string, as mirror and align read it; the kernel refuses a letter other than x, y or
+/// z. Any other value used to mean z.
+fn axis_letter(v: Option<&Val>, ctx: &str) -> Result<char, String> {
+    let got = match v {
+        None => return Ok('z'),
+        Some(Val::Str(s)) => return s.chars().next().ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)")),
+        // A bare x, y or z that names a variable or part arrives here as that value.
+        Some(Val::Num(n)) => n.to_string(),
+        Some(Val::Bool(b)) => b.to_string(),
+        Some(Val::List(_)) => "a list".to_string(),
+        Some(Val::Mesh(_)) => "a mesh".to_string(),
+    };
+    Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"))
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -426,6 +471,19 @@ fn check_positional_count(n: usize, max: Option<usize>, allowed_kw: Option<&[&st
         _ => String::new(),
     };
     Err(format!("{ctx}: takes at most {max} positional argument(s), got {n}{kws}"))
+}
+
+/// `slots` names the parameter each positional argument fills, in order. Fails when there are more
+/// positional arguments than slots, or when a filled slot's parameter is also given by keyword. Such
+/// an argument used to be ignored: deform("curve", path=p, "x") warped along z.
+fn check_positional_slots(n: usize, slots: &[&str], kw: &HashMap<String, Val>, ctx: &str) -> Result<(), String> {
+    if n > slots.len() {
+        return Err(format!("{ctx}: takes at most {} positional argument(s) ({}), got {n}", slots.len(), slots.join(", ")));
+    }
+    match slots[..n].iter().find(|s| kw.contains_key(**s)) {
+        Some(s) => Err(format!("{ctx}: parameter '{s}' passed both positionally and by keyword (positional order: {})", slots.join(", "))),
+        None => Ok(()),
+    }
 }
 
 const CALL_NAMES: &[&str] = &[
@@ -615,6 +673,41 @@ struct Parser<'a> {
     macros: HashMap<String, MacroDef>,
     last_stmt_bare_selector: Option<(usize, String, String)>,
     pending_group: Option<String>,
+    bool_read_depth: usize,
+    consumed_reads: Vec<String>,
+    refined_reads: Vec<String>,
+    invariant_err: Option<crate::LangError>,
+}
+
+#[inline]
+fn is_boolean_op(name: &str) -> bool {
+    matches!(name, "add" | "union" | "cut" | "sub" | "diff" | "intersect")
+}
+
+#[inline]
+fn is_inplace_refinement_op(name: &str) -> bool {
+    matches!(
+        name,
+        "bevel"
+            | "shell"
+            | "extrude"
+            | "inset"
+            | "subsurf"
+            | "subdiv"
+            | "mat"
+            | "material"
+            | "color"
+            | "decimate"
+            | "lod"
+            | "smooth"
+            | "flat"
+            | "solidify"
+            | "deform"
+            | "unwrap"
+            | "uv"
+            | "remesh"
+            | "bisect"
+    )
 }
 
 impl<'a> Parser<'a> {
@@ -682,10 +775,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn map_scene_err(&mut self, ctx: &str, err: forma_core::SceneError) -> String {
+        let typed = crate::LangError::from_scene(ctx, err);
+        let msg = typed.to_string();
+        if typed.is_invariant_violation() {
+            self.invariant_err = Some(typed);
+        }
+        msg
+    }
+
     fn parse_stmt(&mut self) -> Result<(), String> {
         let stmt_line = self.line();
         self.last_stmt_bare_selector = None;
         self.pending_group = None;
+        self.consumed_reads.clear();
+        self.refined_reads.clear();
         // Check `def name(p1, p2=default) = expr`
         if matches!(self.peek(), Tok::Ident(s) if s == "def")
             && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::Eq))
@@ -718,13 +822,29 @@ impl<'a> Parser<'a> {
                 let stored_val = match val {
                     Val::Mesh(m) => {
                         if !name.starts_with('_') {
+                            let ctx = format!("line {stmt_line}");
                             self.scene
                                 .set_part(name.clone(), m)
-                                .map_err(|e| format!("line {stmt_line}: {e}"))?;
+                                .map_err(|e| self.map_scene_err(&ctx, e))?;
                             if let Some(grp) = self.pending_group.take() {
                                 self.scene
                                     .set_part_group(&name, grp)
-                                    .map_err(|e| format!("line {stmt_line}: {e}"))?;
+                                    .map_err(|e| self.map_scene_err(&ctx, e))?;
+                            }
+                            for consumed in std::mem::take(&mut self.consumed_reads) {
+                                if consumed != name {
+                                    self.scene.mark_consumed_operand(&consumed);
+                                }
+                            }
+                            let dst_bb = self.scene.get_part(&name).ok().map(|p| p.aabb());
+                            for refined in std::mem::take(&mut self.refined_reads) {
+                                if refined != name {
+                                    if let (Some(dbb), Ok(src)) = (dst_bb, self.scene.get_part(&refined)) {
+                                        if dbb.is_valid() && src.aabb().overlaps(&dbb, 0.0) {
+                                            self.scene.mark_consumed_operand(&refined);
+                                        }
+                                    }
+                                }
                             }
                             // Keep Parser::vars synced with the winding-corrected mesh stored in Scene.
                             Val::Mesh(
@@ -751,12 +871,30 @@ impl<'a> Parser<'a> {
             }
         }
         let val = self.parse_pipe()?;
+        let pending_consumed = std::mem::take(&mut self.consumed_reads);
+        let pending_refined = std::mem::take(&mut self.refined_reads);
         // If a standalone expression evaluates to a mesh and scene has no parts yet, keep it as "result"
         if let Val::Mesh(m) = val {
             if self.scene.part_names().is_empty() {
+                let ctx = format!("line {stmt_line}");
                 self.scene
                     .set_part("result", m)
-                    .map_err(|e| format!("line {stmt_line}: {e}"))?;
+                    .map_err(|e| self.map_scene_err(&ctx, e))?;
+                for consumed in pending_consumed {
+                    if consumed != "result" {
+                        self.scene.mark_consumed_operand(&consumed);
+                    }
+                }
+                let dst_bb = self.scene.get_part("result").ok().map(|p| p.aabb());
+                for refined in pending_refined {
+                    if refined != "result" {
+                        if let (Some(dbb), Ok(src)) = (dst_bb, self.scene.get_part(&refined)) {
+                            if dbb.is_valid() && src.aabb().overlaps(&dbb, 0.0) {
+                                self.scene.mark_consumed_operand(&refined);
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -886,7 +1024,19 @@ impl<'a> Parser<'a> {
     fn parse_pipe(&mut self) -> Result<Val, String> {
         self.enter()?;
         let res = (|| {
+            let head_start = self.pos;
             let mut cur = self.parse_add()?;
+            let head_ident = if self.pos == head_start + 1 {
+                if let Tok::Ident(ref id) = self.toks[head_start].0 {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let mut used_bool_op = false;
+            let mut used_refine_op = false;
             while matches!(self.peek(), Tok::Pipe) {
                 self.bump();
                 let line = self.line();
@@ -894,10 +1044,31 @@ impl<'a> Parser<'a> {
                     Tok::Ident(s) => s,
                     other => return Err(format!("line {line}: expected op name after '|', got {}", other.describe())),
                 };
-                let (pos_args, kw_args) = self.parse_call_args()?;
+                let is_bool = is_boolean_op(&op_name);
+                if is_inplace_refinement_op(&op_name) {
+                    used_refine_op = true;
+                }
+                if is_bool {
+                    self.bool_read_depth += 1;
+                }
+                let args_res = self.parse_call_args();
+                if is_bool {
+                    self.bool_read_depth = self.bool_read_depth.saturating_sub(1);
+                    used_bool_op = true;
+                }
+                let (pos_args, kw_args) = args_res?;
                 let base = cur.as_mesh(&format!("line {line}: pipe into '{op_name}'"))?;
                 let next_mesh = self.apply_pipe_op(base, &op_name, pos_args, kw_args, line)?;
                 cur = Val::Mesh(next_mesh);
+            }
+            if let Some(id) = head_ident {
+                if self.scene.get_part(&id).is_ok() {
+                    if used_bool_op {
+                        self.consumed_reads.push(id);
+                    } else if used_refine_op {
+                        self.refined_reads.push(id);
+                    }
+                }
             }
             Ok(cur)
         })();
@@ -997,7 +1168,22 @@ impl<'a> Parser<'a> {
             }
             Tok::Ident(id) => {
                 if matches!(self.peek(), Tok::LParen) {
-                    let (pos_args, kw_args, arg_names) = self.parse_call_args_named()?;
+                    let is_bool = is_boolean_op(&id);
+                    if is_bool {
+                        self.bool_read_depth += 1;
+                    }
+                    let args_res = self.parse_call_args_named();
+                    if is_bool {
+                        self.bool_read_depth = self.bool_read_depth.saturating_sub(1);
+                    }
+                    let (pos_args, kw_args, arg_names) = args_res?;
+                    if is_inplace_refinement_op(&id) {
+                        if let Some(Some(src_name)) = arg_names.pos.first() {
+                            if self.scene.get_part(src_name).is_ok() {
+                                self.refined_reads.push(src_name.clone());
+                            }
+                        }
+                    }
                     return self.eval_call(&id, pos_args, kw_args, &arg_names, line);
                 }
                 match id.as_str() {
@@ -1006,8 +1192,14 @@ impl<'a> Parser<'a> {
                     "pi" | "PI" => Ok(Val::Num(PI)),
                     _ => {
                         if let Some(v) = self.vars.get(&id) {
+                            if self.bool_read_depth > 0 && self.scene.get_part(&id).is_ok() {
+                                self.consumed_reads.push(id.clone());
+                            }
                             Ok(v.clone())
                         } else if let Ok(m) = self.scene.get_part(&id) {
+                            if self.bool_read_depth > 0 {
+                                self.consumed_reads.push(id.clone());
+                            }
                             Ok(Val::Mesh((**m).clone()))
                         } else if is_bare_selector_kw(id.as_str()) {
                             Ok(Val::Str(id))
@@ -1378,7 +1570,7 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Num(check_finite(y.atan2(x), "atan2")?));
             }
             "abs" => return Ok(Val::Num(get_num(0, "x", None)?.abs())),
-            "deg" => return Ok(Val::Num(get_num(0, "x", None)?.to_degrees())),
+            "deg" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.to_degrees(), "deg")?)),
             "rad" => return Ok(Val::Num(get_num(0, "x", None)?.to_radians())),
             "bezier" => {
                 let ctrl = kw.get("points").or_else(|| kw.get("pts")).or_else(|| pos.first())
@@ -1633,7 +1825,7 @@ impl<'a> Parser<'a> {
                 let added = self
                     .scene
                     .add_instances(inst_name, proto, transforms, grp)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    .map_err(|e| self.map_scene_err(&ctx, e))?;
                 return Ok(Val::Num(added as f64));
             }
             // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
@@ -1675,16 +1867,7 @@ impl<'a> Parser<'a> {
                 let segs = whole_count(get_num_any(2, &["segs", "segments", "sides"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "cyl", "segs", segs, 3, 128);
                 let mut m = forma_core::primitives::make_cylinder(r, h, segs, op_id);
-                let axis = kw
-                    .get("axis")
-                    .or_else(|| pos.get(3))
-                    .and_then(|v| v.as_str(&ctx).ok())
-                    .unwrap_or("z");
-                match axis.to_lowercase().as_str() {
-                    "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                    "y" => m.rotate_deg(90.0, 0.0, 0.0),
-                    _ => {}
-                }
+                orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(3)), &ctx)?;
                 m
             }
             "cone" | "frustum" => {
@@ -1697,13 +1880,7 @@ impl<'a> Parser<'a> {
                 let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "cone", "segs", segs, 3, 128);
                 let mut m = forma_core::primitives::make_cone(r0, r1, h, segs, op_id);
-                if let Some(ax) = kw.get("axis").and_then(|v| v.as_str(&ctx).ok()) {
-                    match ax.to_lowercase().as_str() {
-                        "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                        "y" => m.rotate_deg(90.0, 0.0, 0.0),
-                        _ => {}
-                    }
-                }
+                orient_along_axis(&mut m, kw.get("axis"), &ctx)?;
                 m
             }
             "sphere" => {
@@ -1799,16 +1976,7 @@ impl<'a> Parser<'a> {
                 warn_if_clamped(self.scene, "pipe", "segs", segs, 6, 128);
                 let mut m = forma_core::primitives::make_pipe(r_out, r_in, h, segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
-                let axis = kw
-                    .get("axis")
-                    .or_else(|| pos.get(4))
-                    .and_then(|v| v.as_str(&ctx).ok())
-                    .unwrap_or("z");
-                match axis.to_lowercase().as_str() {
-                    "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                    "y" => m.rotate_deg(90.0, 0.0, 0.0),
-                    _ => {}
-                }
+                orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(4)), &ctx)?;
                 m
             }
             "loft" => {
@@ -1937,7 +2105,7 @@ impl<'a> Parser<'a> {
                     for (part, mesh) in parts {
                         if let Err(err) = self.scene.set_part(part.clone(), mesh) {
                             self.scene.abort_transaction(tx);
-                            return Err(format!("{ctx}: {err}"));
+                            return Err(self.map_scene_err(&ctx, err));
                         }
                         self.vars.remove(&part);
                     }
@@ -2241,7 +2409,8 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "align" => {
-                let ax = kw.get("axis").or_else(|| pos.first()).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?.chars().next().unwrap_or('z');
+                let ax = kw.get("axis").or_else(|| pos.first()).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?
+                    .chars().next().ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)"))?;
                 let mode = kw.get("mode").or_else(|| pos.get(1)).map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("min");
                 let val = kw.get("val").or_else(|| kw.get("to")).or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
                 forma_core::spatial::align_mesh(&mut mesh, ax, mode, val).map_err(|e| format!("{ctx}: {e}"))?;
@@ -2353,7 +2522,8 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "mirror" => {
-                let ax = pos.first().or_else(|| kw.get("axis")).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?.chars().next().unwrap_or('x');
+                let ax = pos.first().or_else(|| kw.get("axis")).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?
+                    .chars().next().ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)"))?;
                 if let Some(k) = kw.get("keep") {
                     let neg = match k.as_str(&ctx)? {
                         "neg" | "-" | "negative" => true,
@@ -2379,10 +2549,7 @@ impl<'a> Parser<'a> {
                     None => (None, None),
                 };
                 let radius = kw.get("r").or_else(|| kw.get("radius")).or(pos_r).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
-                let axis = match kw.get("axis") {
-                    Some(v) => v.as_str(&ctx)?.chars().next().unwrap_or('z'),
-                    None => 'z',
-                };
+                let axis = axis_letter(kw.get("axis"), &ctx)?;
                 let u = kw.get("union").or(pos_u).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true);
                 forma_core::ops::array_radial_ex_bounded(&mesh, cnt, radius, axis, u, self.scene.max_faces_per_part, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
@@ -2473,12 +2640,24 @@ impl<'a> Parser<'a> {
             "deform" => {
                 let mode = kw.get("mode").or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing deform mode (bend|twist|taper|curve|lattice)"))?.as_str(&ctx)?;
+                // The parameter each positional argument fills, as the arms below read them: the 3rd is
+                // the angle for bend and twist and the factor for taper. Any other mode is left unchecked
+                // so that deform_simple reports it as unknown.
+                let slots: Option<&[&str]> = match mode.to_lowercase().as_str() {
+                    "curve" => Some(&["mode", "path", "axis"]),
+                    "lattice" => Some(&["mode", "corners"]),
+                    "bend" | "twist" => Some(&["mode", "axis", "angle"]),
+                    "taper" => Some(&["mode", "axis", "factor"]),
+                    _ => None,
+                };
+                if let Some(slots) = slots {
+                    check_positional_slots(pos.len(), slots, &kw, &ctx)?;
+                }
                 match mode.to_lowercase().as_str() {
                     "curve" => {
                         let path = kw.get("path").or_else(|| pos.get(1))
                             .ok_or(format!("{ctx}: deform('curve') missing path=[(x,y,z),...]"))?.as_vec3_list(&ctx)?;
-                        let axis = kw.get("axis").or_else(|| pos.get(2))
-                            .and_then(|v| v.as_str(&ctx).ok()).and_then(|s| s.chars().next()).unwrap_or('z');
+                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(2)), &ctx)?;
                         forma_core::deform::deform_curve(&mesh, &path, axis, op_id).map_err(|e| format!("{ctx}: {e}"))
                     }
                     "lattice" => {
@@ -2490,8 +2669,7 @@ impl<'a> Parser<'a> {
                         forma_core::deform::deform_lattice(&mesh, &corners, op_id).map_err(|e| format!("{ctx}: {e}"))
                     }
                     _ => {
-                        let axis = kw.get("axis").or_else(|| pos.get(1))
-                            .and_then(|v| v.as_str(&ctx).ok()).and_then(|s| s.chars().next()).unwrap_or('z');
+                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(1)), &ctx)?;
                         let angle = kw.get("angle").or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(45.0);
                         let factor = kw.get("factor").or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.5);
                         let subdivs = whole_count(kw.get("subdivs").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0), &ctx)?;
@@ -2534,7 +2712,11 @@ impl<'a> Parser<'a> {
 }
 
 pub fn eval_pipe(scene: &mut Scene, src: &str) -> Result<(), String> {
-    let toks = tokenize(src)?;
+    eval_pipe_typed(scene, src).map_err(|e| e.to_string())
+}
+
+pub fn eval_pipe_typed(scene: &mut Scene, src: &str) -> Result<(), crate::LangError> {
+    let toks = tokenize(src).map_err(crate::LangError::Message)?;
     let mut vars = HashMap::new();
     for (k, &v) in scene.scalars() {
         vars.insert(k.clone(), Val::Num(v));
@@ -2552,6 +2734,10 @@ pub fn eval_pipe(scene: &mut Scene, src: &str) -> Result<(), String> {
         macros: HashMap::new(),
         last_stmt_bare_selector: None,
         pending_group: None,
+        bool_read_depth: 0,
+        consumed_reads: Vec::new(),
+        refined_reads: Vec::new(),
+        invariant_err: None,
     };
-    p.run()
+    p.run().map_err(|msg| p.invariant_err.take().unwrap_or(crate::LangError::Message(msg)))
 }

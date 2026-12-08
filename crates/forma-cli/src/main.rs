@@ -8,10 +8,9 @@
 //!   forma spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]
 //!   forma version | --version | -V
 
-use forma_core::{LintOptions, MeshInvariants, Scene, Unit};
+use forma_core::{LintOptions, LintProfile, MeshInvariants, Scene, Unit};
 use forma_lang::{
-    eval_script, is_invariant_violation_err, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE,
-    SPEC_PIPE_GBNF,
+    eval_script_typed, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF,
 };
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -24,8 +23,8 @@ fn print_help() {
         "forma {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\
          \n\
          USAGE:\n\
-           forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
-           forma lint [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
+           forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--profile general|mechanical|print] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
+           forma lint [--unit UNIT] [--profile general|mechanical|print] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--json] [--dialect pipe|compact] [file|-]\n\
            forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
            forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
            forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>\n\
@@ -44,6 +43,8 @@ fn print_help() {
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
            --strict/--no-strict  Enforce watertight manifold geometry (default: --strict)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
+           --contact-tolerance L Absolute NEAR_GAP window in model units (default: 5e-4 * scene diagonal)\n\
+           --report-disjoint     Also list DISJOINT pairs in the contact graph\n\
            --json                Emit machine-readable JSON observation to stdout\n\
          \n\
          EXAMPLES:\n\
@@ -435,7 +436,9 @@ fn main() {
             };
             let path = PathBuf::from(&path_str);
             let t0 = std::time::Instant::now();
-            match forma_core::import::import_mesh_with_opts(&path, yup) {
+            let mut scene = Scene::new();
+            scene.unit = unit;
+            match scene.load_asset_mesh_with_opts(&path_str, yup) {
                 Ok(mesh) => {
                     let inv = MeshInvariants::compute(&mesh);
                     let feats = forma_core::features::extract_features(&mesh);
@@ -493,7 +496,10 @@ fn main() {
     let mut allow_fs_import = true;
     let mut fs_import_root: Option<PathBuf> = None;
     let mut critique = is_lint_cmd;
+    let mut lint_profile = LintProfile::General;
     let mut include_raw_box = false;
+    let mut contact_tolerance: Option<f64> = None;
+    let mut report_disjoint = false;
     let mut as_json = false;
     let mut export_scene = false;
     let mut out_path: Option<PathBuf> = None;
@@ -574,6 +580,10 @@ fn main() {
                     eprintln!("ERR: invalid --size '{}': expected positive integer", args[i + 1]);
                     process::exit(2);
                 }));
+                if render_size == Some(0) {
+                    eprintln!("ERR: invalid --size '0': expected positive integer");
+                    process::exit(2);
+                }
                 i += 2;
             }
             "--view" => {
@@ -670,8 +680,41 @@ fn main() {
                 critique = true;
                 i += 1;
             }
+            "--profile" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --profile requires value (general|mechanical|print)");
+                    process::exit(2);
+                }
+                lint_profile = LintProfile::parse(&args[i + 1]).unwrap_or_else(|e| {
+                    eprintln!("ERR: {e}");
+                    process::exit(2);
+                });
+                critique = true;
+                i += 2;
+            }
             "--raw-box" => {
                 include_raw_box = true;
+                i += 1;
+            }
+            "--contact-tolerance" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --contact-tolerance requires a length in model units");
+                    process::exit(2);
+                }
+                match args[i + 1].parse::<f64>() {
+                    Ok(t) if t.is_finite() && t > 0.0 => contact_tolerance = Some(t),
+                    _ => {
+                        eprintln!(
+                            "ERR: --contact-tolerance must be a positive finite length (got '{}')",
+                            args[i + 1]
+                        );
+                        process::exit(2);
+                    }
+                }
+                i += 2;
+            }
+            "--report-disjoint" => {
+                report_disjoint = true;
                 i += 1;
             }
             "--json" => {
@@ -733,7 +776,7 @@ fn main() {
         scene.unit = u;
     }
 
-    match eval_script(&mut scene, dialect, &src) {
+    match eval_script_typed(&mut scene, dialect, &src) {
         Ok(obs) => {
             let total_objs = scene.part_names().len() + scene.total_instance_count();
             let wrote_any = out_path.is_some() || render_path.is_some() || draw_path.is_some();
@@ -743,15 +786,31 @@ fn main() {
                     "NOTE: scene has {total_objs} objects, but exported/rendered only the last part ('{last}') because --scene was not set. Pass --scene to export/render all {total_objs} objects together."
                 );
             }
+            if export_scene && wrote_any {
+                let helpers = scene.consumed_helper_names();
+                if !helpers.is_empty() {
+                    eprintln!(
+                        "NOTE: --scene includes {} consumed helper part(s) [{}]; prefix helpers with '_' or call del() to omit them from multi-part exports.",
+                        helpers.len(),
+                        helpers.join(", ")
+                    );
+                }
+            }
+            let fail_output = |msg: String| -> ! {
+                if as_json {
+                    println!("{}", serde_json::json!({ "ok": false, "error": msg }));
+                } else {
+                    eprintln!("ERR: {msg}");
+                }
+                process::exit(1);
+            };
             if let Some(ref out) = out_path {
                 if export_scene {
                     if let Err(e) = scene.export_scene_path(out) {
-                        eprintln!("ERR: scene export failed: {e}");
-                        process::exit(1);
+                        fail_output(format!("scene export failed: {e}"));
                     }
                 } else if let Err(e) = scene.export(out, None) {
-                    eprintln!("ERR: export failed: {e}");
-                    process::exit(1);
+                    fail_output(format!("export failed: {e}"));
                 }
             }
             if let Some(mut v) = view.take() {
@@ -772,8 +831,7 @@ fn main() {
                     scene.render_preview_view(png, None, render_size.unwrap_or(512), &render_view)
                 };
                 if let Err(e) = res {
-                    eprintln!("ERR: render failed: {e}");
-                    process::exit(1);
+                    fail_output(format!("render failed: {e}"));
                 }
             }
             if let Some(ref svg) = draw_path {
@@ -783,15 +841,14 @@ fn main() {
                     scene.export_blueprint_svg(svg, None)
                 };
                 if let Err(e) = res {
-                    eprintln!("ERR: draw failed: {e}");
-                    process::exit(1);
+                    fail_output(format!("draw failed: {e}"));
                 }
             }
             let lint_report = if critique {
-                let opts = LintOptions {
-                    include_raw_box,
-                    ..Default::default()
-                };
+                let mut opts = LintOptions::for_profile(lint_profile);
+                opts.include_raw_box = include_raw_box;
+                opts.contact_tolerance = contact_tolerance;
+                opts.report_disjoint = report_disjoint;
                 Some(scene.lint(opts))
             } else {
                 None
@@ -842,12 +899,13 @@ fn main() {
             }
         }
         Err(e) => {
+            let msg = e.to_string();
             if as_json {
-                println!("{}", serde_json::json!({ "ok": false, "error": e }));
+                println!("{}", serde_json::json!({ "ok": false, "error": msg }));
             } else {
-                eprintln!("ERR: {e}");
+                eprintln!("ERR: {msg}");
             }
-            if strict && is_invariant_violation_err(&e) {
+            if strict && e.is_invariant_violation() {
                 process::exit(3);
             }
             process::exit(1);
