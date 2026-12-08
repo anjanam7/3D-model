@@ -3,6 +3,7 @@
 //! MikkTSpace tangent-space `.glb` exporter, and Cook-Torrance GGX studio previewer for Sculta.
 
 pub mod baker;
+pub mod dsl;
 pub mod export_glb;
 pub mod materials;
 pub mod mcp;
@@ -12,9 +13,11 @@ pub mod preview;
 pub mod tangent;
 
 pub use baker::{bake_geometry_maps, BakeOptions, BakedMaps};
+pub use dsl::{extract_sculta_tex_directives, CompiledShader, ShaderParseError, ShaderProgram};
 pub use export_glb::{export_textured_glb_bytes, write_textured_glb, TexturedPart};
 pub use materials::{
-    generate_pbr_textures, GeneratedTextures, MaterialPreset, PbrMaterialSpec, TextureStats,
+    generate_pbr_from_shader, generate_pbr_textures, GeneratedTextures, MaterialPreset,
+    PbrMaterialSpec, TextureStats,
 };
 pub use preview::{render_pbr_preview_png_bytes, write_pbr_preview_png};
 pub use tangent::{build_render_mesh, RenderMesh};
@@ -39,6 +42,8 @@ pub enum TexError {
     Export(String),
     #[error("sculta-lang evaluation error: {0}")]
     Lang(String),
+    #[error("tex-pipe shader error: {0}")]
+    Shader(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -50,6 +55,8 @@ pub type Result<T> = std::result::Result<T, TexError>;
 pub struct LoadedTexScene {
     pub parts: Vec<(String, PolyMesh)>,
     pub unit: Unit,
+    /// Optional Tex-Pipe shader program extracted from `# @tex` directives inside `.sculta` scripts.
+    pub embedded_shaders: Option<ShaderProgram>,
 }
 
 /// Summary report returned after baking a part or multi-part scene.
@@ -107,6 +114,42 @@ pub fn load_input_or_inline_with_roots(input: &str, roots: &[PathBuf]) -> Result
     eval_sculta_input(input, roots)
 }
 
+/// Load a Tex-Pipe shader program from either a file path or an inline Tex-Pipe script.
+pub fn load_shader_or_inline_with_roots(input: &str, roots: &[PathBuf]) -> Result<ShaderProgram> {
+    let trimmed = input.trim();
+    let looks_like_inline = trimmed.contains('\n')
+        || trimmed.contains('|')
+        || trimmed.contains('(')
+        || trimmed.contains('=');
+    if !looks_like_inline {
+        let p = Path::new(trimmed);
+        let has_shader_ext = matches!(
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref(),
+            Some("tex" | "texpipe" | "shader" | "sculta" | "txt")
+        );
+        if p.exists() || has_shader_ext {
+            check_root(roots, p, "shader path")?;
+            let src = std::fs::read_to_string(p)?;
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.eq_ignore_ascii_case("sculta"))
+                .unwrap_or(false)
+            {
+                let extracted = extract_sculta_tex_directives(&src).ok_or_else(|| {
+                    TexError::Shader(format!("no '# @tex' directives found in '{}'", p.display()))
+                })?;
+                return ShaderProgram::compile(&extracted)
+                    .map_err(|e| TexError::Shader(e.to_string()));
+            }
+            return ShaderProgram::compile(&src).map_err(|e| TexError::Shader(e.to_string()));
+        }
+    }
+    ShaderProgram::compile(input).map_err(|e| TexError::Shader(e.to_string()))
+}
+
 /// Load a `.sculta`, `.glb`, `.obj`, or `.stl` file from disk.
 pub fn load_path_with_roots(path: &Path, roots: &[PathBuf]) -> Result<LoadedTexScene> {
     check_root(roots, path, "input path")?;
@@ -125,6 +168,7 @@ pub fn load_path_with_roots(path: &Path, roots: &[PathBuf]) -> Result<LoadedTexS
             Ok(LoadedTexScene {
                 parts,
                 unit: Unit::Meter,
+                embedded_shaders: None,
             })
         }
         "obj" | "stl" => {
@@ -137,6 +181,7 @@ pub fn load_path_with_roots(path: &Path, roots: &[PathBuf]) -> Result<LoadedTexS
             Ok(LoadedTexScene {
                 parts: vec![(name, mesh)],
                 unit: Unit::Meter,
+                embedded_shaders: None,
             })
         }
         "sculta" | "" => {
@@ -169,9 +214,16 @@ fn eval_sculta_input(src: &str, roots: &[PathBuf]) -> Result<LoadedTexScene> {
             "Sculta script produced no named geometry parts".into(),
         ));
     }
+    let embedded_shaders = match extract_sculta_tex_directives(src) {
+        Some(tex_src) => Some(
+            ShaderProgram::compile(&tex_src).map_err(|e| TexError::Shader(e.to_string()))?,
+        ),
+        None => None,
+    };
     Ok(LoadedTexScene {
         parts,
         unit: scene.unit,
+        embedded_shaders,
     })
 }
 
@@ -219,65 +271,128 @@ pub fn bake_mesh_pbr(
     Ok((part, baked, summary))
 }
 
+/// Bake procedural PBR textures across a single `PolyMesh` using a compiled Tex-Pipe shader.
+pub fn bake_mesh_with_shader(
+    name: &str,
+    mesh: &PolyMesh,
+    shader: &CompiledShader,
+    normal_strength: f32,
+    seed: u32,
+    bake_opts: &BakeOptions,
+) -> Result<(TexturedPart, BakedMaps, BakedPartSummary)> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err(TexError::InvalidGeometry(format!(
+            "part '{name}' has no geometry"
+        )));
+    }
+    let mut work = mesh.clone();
+    let has_uvs = work
+        .faces
+        .iter()
+        .all(|f| f.uvs.len() == f.verts.len() && !f.uvs.is_empty());
+    let auto_unwrapped = if !has_uvs {
+        unwrap_lscm(&mut work, 45.0, 0.015).map_err(TexError::Uv)?;
+        true
+    } else {
+        false
+    };
+
+    let render_mesh = build_render_mesh(&work, bake_opts.smooth_angle_deg);
+    let baked = bake_geometry_maps(&work, &render_mesh, bake_opts);
+    let textures = generate_pbr_from_shader(&baked, shader, normal_strength, seed);
+    let summary = BakedPartSummary {
+        part: name.to_string(),
+        preset: format!("shader:{}", shader.name),
+        vertices: render_mesh.positions.len(),
+        triangles: render_mesh.indices.len() / 3,
+        auto_unwrapped,
+        stats: textures.stats.clone(),
+    };
+    let part = TexturedPart {
+        name: name.to_string(),
+        material_name: format!("{}_shader_{}", name, shader.name),
+        mesh: render_mesh,
+        textures,
+    };
+    Ok((part, baked, summary))
+}
+
 /// Bake procedural PBR textures for every part in `loaded`.
 ///
 /// When `default_spec` is `None` (`auto` mode), each part's preset is inferred from its
 /// part/material name and its Sculta `Material::color` is preserved as `base_color` unless
-/// overridden in `part_overrides`.
+/// overridden in `part_overrides` or `# @tex` embedded directives.
 pub fn bake_scene_pbr(
     loaded: &LoadedTexScene,
     default_spec: Option<&PbrMaterialSpec>,
     part_overrides: &BTreeMap<String, PbrMaterialSpec>,
     bake_opts: &BakeOptions,
 ) -> Result<BakedSceneBundle> {
+    let normal_strength = default_spec.map(|s| s.normal_strength).unwrap_or(1.0);
+    let seed = default_spec.map(|s| s.seed).unwrap_or(42);
+    bake_scene_with_shaders(
+        loaded,
+        None,
+        default_spec,
+        part_overrides,
+        normal_strength,
+        seed,
+        bake_opts,
+    )
+}
+
+/// Bake procedural PBR textures for every part in `loaded`, resolving per-part Tex-Pipe shaders
+/// from `shaders` (e.g. `--shader`) or `loaded.embedded_shaders` (`# @tex` directives) before
+/// falling back to `part_overrides`, `default_spec`, or automatic preset inference.
+pub fn bake_scene_with_shaders(
+    loaded: &LoadedTexScene,
+    shaders: Option<&ShaderProgram>,
+    default_spec: Option<&PbrMaterialSpec>,
+    part_overrides: &BTreeMap<String, PbrMaterialSpec>,
+    normal_strength: f32,
+    seed: u32,
+    bake_opts: &BakeOptions,
+) -> Result<BakedSceneBundle> {
     let t0 = std::time::Instant::now();
     let mut textured_parts = Vec::with_capacity(loaded.parts.len());
     let mut baked_maps = Vec::with_capacity(loaded.parts.len());
     let mut summaries = Vec::with_capacity(loaded.parts.len());
+    let embedded = loaded.embedded_shaders.as_ref();
 
     for (name, mesh) in &loaded.parts {
-        let resolved_spec = if let Some(ov) = part_overrides.get(name) {
-            ov.clone()
-        } else if let Some(def) = default_spec {
-            def.clone()
+        // Priority:
+        // 1. Explicit named shader in `--shader`
+        // 2. Named shader in embedded `# @tex`
+        // 3. Explicit `--part <name>=<preset>` override
+        // 4. Default unnamed shader in `--shader`
+        // 5. Default unnamed shader in embedded `# @tex`
+        // 6. `--preset` default_spec or auto-inferred preset
+        let exact_shader = shaders
+            .and_then(|p| p.get_exact(name))
+            .or_else(|| embedded.and_then(|p| p.get_exact(name)));
+
+        let chosen_shader = if exact_shader.is_some() {
+            exact_shader
+        } else if part_overrides.contains_key(name) {
+            None
         } else {
-            let mat = mesh.materials.first();
-            let (mat_name, color, metallic, roughness) = match mat {
-                Some(m) => (
-                    m.name.as_str(),
-                    Some([m.color[0], m.color[1], m.color[2]]),
-                    m.metallic,
-                    m.roughness,
-                ),
-                None => ("default", None, 0.0, 0.55),
-            };
-            let preset = MaterialPreset::infer(name, mat_name, metallic, roughness);
-            let mut s = PbrMaterialSpec::from_preset(preset);
-            let lower_tag = format!("{} {}", name, mat_name).to_ascii_lowercase();
-            if lower_tag.contains("glass")
-                || lower_tag.contains("window")
-                || lower_tag.contains("lens")
-                || lower_tag.contains("headlight")
-                || lower_tag.contains("signal")
-            {
-                s.edge_wear = Some(0.0);
-                s.rust = Some(0.0);
-                s.grime = Some(0.04);
-                s.scratches = Some(0.0);
-                s.roughness_bias = -0.22;
-            }
-            // Keep author's color when it differs from generic gray default
-            if let Some(c) = color {
-                let is_default_gray =
-                    (c[0] - 0.78).abs() < 0.02 && (c[1] - 0.80).abs() < 0.02 && (c[2] - 0.84).abs() < 0.02;
-                if !is_default_gray {
-                    s.base_color = Some(c);
-                }
-            }
-            s
+            shaders
+                .and_then(|p| p.get_default())
+                .or_else(|| embedded.and_then(|p| p.get_default()))
         };
 
-        let (tp, bm, sum) = bake_mesh_pbr(name, mesh, &resolved_spec, bake_opts)?;
+        let (tp, bm, sum) = if let Some(shader) = chosen_shader {
+            bake_mesh_with_shader(name, mesh, shader, normal_strength, seed, bake_opts)?
+        } else {
+            let resolved_spec = if let Some(ov) = part_overrides.get(name) {
+                ov.clone()
+            } else if let Some(def) = default_spec {
+                def.clone()
+            } else {
+                infer_part_spec(name, mesh, normal_strength, seed)
+            };
+            bake_mesh_pbr(name, mesh, &resolved_spec, bake_opts)?
+        };
         textured_parts.push(tp);
         baked_maps.push((name.clone(), bm));
         summaries.push(sum);
@@ -296,6 +411,51 @@ pub fn bake_scene_pbr(
         unit: loaded.unit,
         summary,
     })
+}
+
+fn infer_part_spec(
+    name: &str,
+    mesh: &PolyMesh,
+    normal_strength: f32,
+    seed: u32,
+) -> PbrMaterialSpec {
+    let mat = mesh.materials.first();
+    let (mat_name, color, metallic, roughness) = match mat {
+        Some(m) => (
+            m.name.as_str(),
+            Some([m.color[0], m.color[1], m.color[2]]),
+            m.metallic,
+            m.roughness,
+        ),
+        None => ("default", None, 0.0, 0.55),
+    };
+    let preset = MaterialPreset::infer(name, mat_name, metallic, roughness);
+    let mut s = PbrMaterialSpec::from_preset(preset);
+    s.normal_strength = normal_strength;
+    s.seed = seed;
+    let lower_tag = format!("{} {}", name, mat_name).to_ascii_lowercase();
+    if lower_tag.contains("glass")
+        || lower_tag.contains("window")
+        || lower_tag.contains("lens")
+        || lower_tag.contains("headlight")
+        || lower_tag.contains("signal")
+    {
+        s.edge_wear = Some(0.0);
+        s.rust = Some(0.0);
+        s.grime = Some(0.04);
+        s.scratches = Some(0.0);
+        s.roughness_bias = -0.22;
+    }
+    // Keep author's color when it differs from generic gray default
+    if let Some(c) = color {
+        let is_default_gray = (c[0] - 0.78).abs() < 0.02
+            && (c[1] - 0.80).abs() < 0.02
+            && (c[2] - 0.84).abs() < 0.02;
+        if !is_default_gray {
+            s.base_color = Some(c);
+        }
+    }
+    s
 }
 
 /// Write individual PNG maps (`<part>_albedo.png`, `<part>_orm.png`, `<part>_normal.png`,

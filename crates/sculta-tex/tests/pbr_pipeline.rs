@@ -1,6 +1,8 @@
 use sculta_tex::{
-    bake_scene_pbr, export_textured_glb_bytes, load_input_or_inline_with_roots, mcp,
-    render_pbr_preview_png_bytes, write_maps_directory, BakeOptions, MaterialPreset, PbrMaterialSpec,
+    bake_scene_pbr, bake_scene_with_shaders, export_textured_glb_bytes,
+    extract_sculta_tex_directives, load_input_or_inline_with_roots, mcp,
+    render_pbr_preview_png_bytes, write_maps_directory, BakeOptions, MaterialPreset,
+    PbrMaterialSpec, ShaderProgram,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -259,4 +261,205 @@ fn mcp_dispatch_lists_presets_and_enforces_root_sandbox() {
         "unexpected error: {err}"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn tex_pipe_parses_and_evaluates_all_ops_expressions_and_noise() {
+    let loaded = load_input_or_inline_with_roots(FLANGE_SCRIPT, &[]).expect("load flange");
+    let opts = BakeOptions {
+        resolution: 96,
+        ao_samples: 4,
+        ..Default::default()
+    };
+
+    // Exercises: comments, scalar & color vars, multi-line continuations, all math/noise funcs,
+    // all builtin variables, stripe, weave, checker, bricks, hex, panel_lines, layer/coat, bump.
+    let shader_src = r##"
+# Scalar and color bindings
+base_c = "#c84c20"
+cream = (0.95, 0.92, 0.85)
+w = 0.18
+
+flange = pbr(
+    color=base_c,
+    rough=clamp(0.25 + 0.05 * fbm(8, 3) + 0.02 * perlin(6), 0.05, 0.95),
+    metal=0.15,
+    height=0.5 + 0.02 * sin(bx * 6.283) + 0.01 * cos(by * 6.283)
+  )
+  | stripe(axis=bx, pos=0.5, width=w, color=cream, rough=0.22, metal=0.05, bump=0.10, soft=0.01, mask=(nz > 0.2) and (ao >= 0.0))
+  | stripe(axis=x, pos=0.0, width=0.2, color="#111111", mask=(by > 0.85) || (by < 0.15))
+  | weave(scale=20, mask=(bx < 0.22) && (nz > 0.5))
+  | checker(scale=6, bump=0.08, mask=(bx > 0.78) && (nz > 0.5))
+  | bricks(scale=5, mortar=0.09, mask=(ny > 0.6))
+  | hex(scale=10, gap=0.08, bump=0.14, mask=(ny < -0.6))
+  | panel_lines(scale=3, width=0.03, depth=0.16, mask=!(nz < -0.8))
+  | coat(
+      color="#9aa2ac",
+      rough=0.22,
+      metal=0.95,
+      bump=-0.12,
+      mask=smoothstep(0.25, 0.55, edge_wear * (0.5 + 0.5 * ridged(12, 2)) + 0.1 * scratches(6))
+    )
+  | layer(
+      color="#3a2c20",
+      rough=mix(0.75, 0.94, worley(10)),
+      metal=0.0,
+      mask=clamp((1.0 - height_z) * 0.4 * warped(4, 0.5) + cavity * 0.2 * worley_edge(8), 0.0, 0.8)
+    )
+  | bump(amount=0.03 * brushed(2.0, 24.0, 12.0) + 0.005 * (abs(nx) + sqrt(abs(y)) + pow(u + 0.1, 2.0) + min(v, max(0.0, floor(z) + fract(z) + step(0.5, wear)))), mask=not (ao < 0.0))
+"##;
+
+    let prog = ShaderProgram::compile(shader_src).expect("compile comprehensive tex-pipe");
+    assert!(prog.get_exact("flange").is_some());
+
+    let bundle = bake_scene_with_shaders(&loaded, Some(&prog), None, &BTreeMap::new(), 1.0, 42, &opts)
+        .expect("bake with comprehensive shader");
+    assert_eq!(bundle.summary.parts[0].preset, "shader:flange");
+    let tex = &bundle.textured_parts[0].textures;
+    assert_eq!(tex.albedo_rgb.len(), 96 * 96 * 3);
+    assert_eq!(tex.orm_rgb.len(), 96 * 96 * 3);
+    assert_eq!(tex.normal_rgb.len(), 96 * 96 * 3);
+
+    // Verify normal map has non-flat tangent-space perturbations from procedural bumps
+    let perturbed = tex
+        .normal_rgb
+        .chunks_exact(3)
+        .filter(|n| (n[0] as i32 - 128).abs() > 4 || (n[1] as i32 - 128).abs() > 4)
+        .count();
+    assert!(
+        perturbed > 200,
+        "expected procedural bumps to perturb tangent-space normals, got {perturbed} pixels"
+    );
+}
+
+#[test]
+fn tex_pipe_stripe_and_preset_layer_produce_expected_pbr_contrast() {
+    let loaded = load_input_or_inline_with_roots("box1 = box(2, 2, 0.5)", &[]).expect("load box");
+    let opts = BakeOptions {
+        resolution: 96,
+        ao_samples: 4,
+        ..Default::default()
+    };
+
+    // Unnamed single-pipeline script defaults to "default" and starts from preset(...)
+    let prog = ShaderProgram::compile(
+        r##"
+preset("rusted_steel", rust=0.0, wear=0.0)
+  | stripe(axis=bx, pos=0.5, width=0.45, color="#f5f0e0", rough=0.88, metal=0.0, bump=0.15)
+"##,
+    )
+    .expect("compile unnamed preset|stripe");
+    assert!(prog.get_default().is_some());
+
+    let bundle = bake_scene_with_shaders(&loaded, Some(&prog), None, &BTreeMap::new(), 1.2, 7, &opts)
+        .expect("bake preset|stripe");
+    assert_eq!(bundle.summary.parts[0].preset, "shader:default");
+
+    let tex = &bundle.textured_parts[0].textures;
+    let (_, bm) = &bundle.baked_maps[0];
+    let mut nonmetal_bright = 0usize;
+    let mut metal_steel = 0usize;
+    for i in 0..bm.coverage.len() {
+        if !bm.coverage[i] {
+            continue;
+        }
+        let r = tex.albedo_rgb[i * 3];
+        let m = tex.orm_rgb[i * 3 + 2];
+        if r > 210 && m < 30 {
+            nonmetal_bright += 1;
+        } else if m > 200 {
+            metal_steel += 1;
+        }
+    }
+    assert!(
+        nonmetal_bright > 100 && metal_steel > 100,
+        "expected both painted non-metal stripe ({nonmetal_bright}) and metallic bare steel ({metal_steel})"
+    );
+}
+
+#[test]
+fn sculta_embedded_at_tex_directives_compile_and_bake_glb_and_preview() {
+    let embedded_script = r##"
+# Standard Sculta geometry with embedded Tex-Pipe PBR shader directives
+# @tex body = pbr(color="#cc4418", rough=0.28, metal=0.12)
+# @tex   | stripe(axis=by, pos=0.5, width=0.16, color="#f4eedb", rough=0.25)
+# @tex   | weave(scale=24, mask=(bx > 0.65) && (nz > 0.4))
+# @tex pin = preset("brushed_steel", wear=0.4) | hex(scale=16, bump=0.15)
+
+body = box(2.0, 1.2, 0.4, z0=0) | bevel(vertical, 0.08, segs=2)
+pin = cyl(0.25, 0.6, z0=0.4)
+"##;
+
+    let extracted = extract_sculta_tex_directives(embedded_script).expect("extract # @tex");
+    assert!(extracted.contains("body = pbr("));
+    assert!(extracted.contains("pin = preset("));
+    assert!(extract_sculta_tex_directives("b = box(1,1,1)\n# regular comment").is_none());
+
+    // Core sculta-lang ignores # @tex comments, while sculta-tex automatically compiles them!
+    let loaded = load_input_or_inline_with_roots(embedded_script, &[]).expect("load embedded");
+    assert!(loaded.embedded_shaders.is_some());
+
+    let opts = BakeOptions {
+        resolution: 96,
+        ao_samples: 4,
+        ..Default::default()
+    };
+    let bundle = bake_scene_pbr(&loaded, None, &BTreeMap::new(), &opts).expect("bake embedded");
+    assert_eq!(bundle.summary.part_count, 2);
+    let presets: Vec<&str> = bundle.summary.parts.iter().map(|p| p.preset.as_str()).collect();
+    assert!(presets.contains(&"shader:body"), "got {presets:?}");
+    assert!(presets.contains(&"shader:pin"), "got {presets:?}");
+
+    // Export textured GLB & GGX studio preview PNG
+    let glb = export_textured_glb_bytes(&bundle.textured_parts, bundle.unit).expect("export glb");
+    assert_eq!(&glb[0..4], b"glTF");
+    let preview = render_pbr_preview_png_bytes(&bundle.textured_parts, 256, "quad").expect("preview");
+    assert_eq!(&preview[0..8], b"\x89PNG\r\n\x1a\n");
+    assert!(preview.len() > 2000);
+}
+
+#[test]
+fn tex_pipe_reports_clean_parse_errors() {
+    let cases = [
+        ("", "no material pipelines"),
+        ("pbr(color=\"#zzzzzz\")", "invalid hex color"),
+        ("pbr() | unknown_op()", "unknown pipeline operation"),
+        ("pbr() | layer(bogus=1.0)", "unknown parameter"),
+        ("pbr(rough=nope_var)", "unknown variable"),
+        ("pbr(rough=unknown_fn(1.0))", "unknown function"),
+        ("pbr(rough=sin(1.0, 2.0))", "expects 1 argument"),
+        ("pbr() | stripe(axis=diag, pos=0.5)", "invalid stripe axis"),
+        ("preset(\"not_a_real_preset\")", "unknown preset"),
+        ("pbr(color=\"unterminated)", "unterminated string"),
+    ];
+
+    for (src, expected_substr) in cases {
+        let err = ShaderProgram::compile(src).expect_err(&format!("must fail: {src}"));
+        let msg = err.to_string().to_ascii_lowercase();
+        assert!(
+            msg.contains(expected_substr),
+            "for `{src}` expected error containing `{expected_substr}`, got `{msg}`"
+        );
+        assert!(err.line >= 1 && err.col >= 1);
+    }
+}
+
+#[test]
+fn mcp_exposes_tex_pipe_syntax_and_bakes_inline_shader() {
+    let presets = mcp::dispatch_tool("tex_presets", &json!({}), &[]).expect("presets");
+    assert!(presets["tex_pipe_syntax"]["ops"].is_array());
+    assert!(presets["tex_pipe_syntax"]["example"].is_string());
+
+    let res = mcp::dispatch_tool(
+        "tex_bake",
+        &json!({
+            "input": "part = box(1, 1, 1)",
+            "shader": "part = pbr(color=\"#2255aa\", rough=0.3, metal=0.2) | weave(scale=16)",
+            "resolution": 64,
+            "ao_samples": 4
+        }),
+        &[],
+    )
+    .expect("mcp shader bake");
+    assert_eq!(res["summary"]["parts"][0]["preset"], "shader:part");
 }

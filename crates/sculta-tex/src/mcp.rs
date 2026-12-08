@@ -13,7 +13,8 @@ use crate::export_glb::write_textured_glb;
 use crate::materials::{MaterialPreset, PbrMaterialSpec};
 use crate::preview::write_pbr_preview_png;
 use crate::{
-    bake_scene_pbr, load_input_or_inline_with_roots, parse_color_rgb, write_maps_directory,
+    bake_scene_with_shaders, load_input_or_inline_with_roots, load_shader_or_inline_with_roots,
+    parse_color_rgb, write_maps_directory,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -29,13 +30,16 @@ pub fn tools_list_json() -> Value {
                 "type": "object",
                 "properties": {
                     "input": { "type": "string", "description": "Path to .sculta/.glb/.obj/.stl or inline Sculta-Pipe script" },
-                    "preset": { "type": "string", "description": "Preset name or 'auto' (default 'rusted_steel')" },
+                    "shader": { "type": "string", "description": "Optional Tex-Pipe 3D PBR shader script (inline or .tex file path); overrides matching parts or 'default'" },
+                    "preset": { "type": "string", "description": "Preset name or 'auto' (default 'rusted_steel', or 'auto' when shader is set)" },
                     "color": { "type": "string", "description": "Optional base color override (#rrggbb or r,g,b)" },
                     "rust": { "type": "number", "description": "Rust/patina amount 0..1" },
                     "edge_wear": { "type": "number", "description": "Convex edge-wear / paint chipping 0..1" },
                     "grime": { "type": "number", "description": "Crevice & lower-Z grime 0..1" },
                     "scratches": { "type": "number", "description": "Micro-scratch intensity 0..1" },
                     "scale": { "type": "number", "description": "Noise frequency scale (default 1.0)" },
+                    "normal_strength": { "type": "number", "description": "Tangent-space normal map strength (default 1.0)" },
+                    "seed": { "type": "integer", "description": "Deterministic noise seed (default 42)" },
                     "resolution": { "type": "integer", "description": "Texture size in px (64..2048, default 512)" },
                     "ao_samples": { "type": "integer", "description": "Hemisphere AO rays per texel (default 16)" },
                     "out": { "type": "string", "description": "Output textured .glb path" },
@@ -164,7 +168,26 @@ pub fn dispatch_tool(name: &str, args: &Value, roots: &[PathBuf]) -> Result<Valu
                 .iter()
                 .map(|p| json!({ "id": p.id(), "description": p.description() }))
                 .collect();
-            Ok(json!({ "presets": list }))
+            Ok(json!({
+                "presets": list,
+                "tex_pipe_syntax": {
+                    "bases": ["pbr(color=#rrggbb|(r,g,b), rough=expr, metal=expr, height=expr)", "preset(\"name\", color=, rust=, wear=, grime=, scratches=, scale=, seed=)"],
+                    "ops": [
+                        "layer(color=, rough=, metal=, height=, bump=, mask=) [alias: coat]",
+                        "bump(amount=expr, mask=expr)",
+                        "stripe(axis=x|y|z|bx|by|bz, pos=, width=, color=, rough=, metal=, bump=, soft=0.008, mask=)",
+                        "weave(scale=24, color_a=, color_b=, rough_a=0.22, rough_b=0.38, metal=0.12, bump=0.14, mask=)",
+                        "checker(scale=8, color_a=, color_b=, rough=, metal=, bump=0, mask=)",
+                        "bricks(scale=6, mortar=0.08, color=, mortar_color=, rough=0.84, bump=0.18, mask=)",
+                        "hex(scale=12, gap=0.08, color=, gap_color=, rough=, metal=, bump=0.16, mask=)",
+                        "panel_lines(scale=3, width=0.02, depth=0.18, color=, mask=)"
+                    ],
+                    "vars": "x, y, z, bx, by, bz (height_z), nx, ny, nz, ao, edge_wear (wear), cavity, u, v",
+                    "funcs": "sin, cos, abs, sqrt, pow, min, max, clamp, lerp/mix, smoothstep, step, floor, fract, perlin, fbm, ridged, warped, worley, worley_edge, brushed, scratches",
+                    "embed_in_sculta": "Prefix lines with '# @tex ' inside .sculta files",
+                    "example": "body = pbr(color=\"#c84c24\", rough=0.26, metal=0.14) | stripe(axis=by, pos=0.62, width=0.08, color=\"#f4eedc\") | layer(color=\"#b8bec6\", rough=0.22, metal=0.95, bump=-0.12, mask=smoothstep(0.3, 0.5, edge_wear))"
+                }
+            }))
         }
         "tex_inspect" => {
             let input = args
@@ -199,11 +222,26 @@ pub fn dispatch_tool(name: &str, args: &Value, roots: &[PathBuf]) -> Result<Valu
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "missing required 'input'".to_string())?;
             let loaded = load_input_or_inline_with_roots(input, roots).map_err(|e| e.to_string())?;
+            let shader_prog = match args.get("shader").and_then(|v| v.as_str()) {
+                Some(s) => Some(
+                    load_shader_or_inline_with_roots(s, roots).map_err(|e| e.to_string())?,
+                ),
+                None => None,
+            };
 
-            let preset_str = args
-                .get("preset")
-                .and_then(|v| v.as_str())
-                .unwrap_or("rusted_steel");
+            let normal_strength = args
+                .get("normal_strength")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as f32)
+                .unwrap_or(1.0);
+            let seed = args.get("seed").and_then(|v| v.as_u64()).unwrap_or(42) as u32;
+
+            let preset_opt = args.get("preset").and_then(|v| v.as_str());
+            let preset_str = match preset_opt {
+                Some(p) => p,
+                None if shader_prog.is_some() || loaded.embedded_shaders.is_some() => "auto",
+                None => "rusted_steel",
+            };
             let default_spec = if preset_str.eq_ignore_ascii_case("auto") {
                 None
             } else {
@@ -219,6 +257,8 @@ pub fn dispatch_tool(name: &str, args: &Value, roots: &[PathBuf]) -> Result<Valu
                 if let Some(sc) = args.get("scale").and_then(|v| v.as_f64()) {
                     spec.scale = sc as f32;
                 }
+                spec.normal_strength = normal_strength;
+                spec.seed = seed;
                 Some(spec)
             };
 
@@ -230,8 +270,16 @@ pub fn dispatch_tool(name: &str, args: &Value, roots: &[PathBuf]) -> Result<Valu
                 bake_opts.ao_samples = (ao as u32).min(64);
             }
 
-            let bundle = bake_scene_pbr(&loaded, default_spec.as_ref(), &BTreeMap::new(), &bake_opts)
-                .map_err(|e| e.to_string())?;
+            let bundle = bake_scene_with_shaders(
+                &loaded,
+                shader_prog.as_ref(),
+                default_spec.as_ref(),
+                &BTreeMap::new(),
+                normal_strength,
+                seed,
+                &bake_opts,
+            )
+            .map_err(|e| e.to_string())?;
 
             let mut out_glb_written = None;
             if let Some(out_p) = args.get("out").and_then(|v| v.as_str()) {

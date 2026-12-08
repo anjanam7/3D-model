@@ -9,6 +9,7 @@
 //!   3D heightfield gradients projected into the mesh's MikkTSpace `(T, B, N)` basis.
 
 use crate::baker::BakedMaps;
+use crate::dsl::{CompiledShader, EvalCtx};
 use crate::noise::{brushed3, fbm3, ridged3, scratches3, smoothstep, warped_fbm3, worley3};
 use serde::{Deserialize, Serialize};
 
@@ -216,11 +217,172 @@ pub struct TextureStats {
 }
 
 #[derive(Clone, Copy)]
-struct SurfaceSample {
-    albedo: [f32; 3], // sRGB 0..1
-    roughness: f32,
-    metallic: f32,
-    height: f32, // procedural micro-height for tangent-space normal map
+pub(crate) struct SurfaceSample {
+    pub(crate) albedo: [f32; 3], // sRGB 0..1
+    pub(crate) roughness: f32,
+    pub(crate) metallic: f32,
+    pub(crate) height: f32, // procedural micro-height for tangent-space normal map
+}
+
+/// Evaluate a compiled Tex-Pipe 3D procedural PBR shader across every texel of `baked`.
+///
+/// Computes tangent-space normals automatically via central finite differences along the mesh's
+/// MikkTSpace `(T, B)` tangent frame.
+pub fn generate_pbr_from_shader(
+    baked: &BakedMaps,
+    shader: &CompiledShader,
+    normal_strength: f32,
+    seed: u32,
+) -> GeneratedTextures {
+    let w = baked.width;
+    let h = baked.height;
+    let total = (w as usize) * (h as usize);
+
+    let mut albedo_rgb = vec![0u8; total * 3];
+    let mut orm_rgb = vec![0u8; total * 3];
+    let mut normal_rgb = vec![0u8; total * 3];
+
+    let inv_diag = 1.0 / baked.diag.max(1e-4);
+    let eps = baked.diag * 0.0022;
+    let norm_gain = 2.6 * normal_strength.clamp(0.0, 5.0);
+
+    let bbox_min = baked.bbox_min;
+    let inv_bbox_ext = [
+        if baked.bbox_max[0] - baked.bbox_min[0] > 1e-5 {
+            1.0 / (baked.bbox_max[0] - baked.bbox_min[0])
+        } else {
+            0.0
+        },
+        if baked.bbox_max[1] - baked.bbox_min[1] > 1e-5 {
+            1.0 / (baked.bbox_max[1] - baked.bbox_min[1])
+        } else {
+            0.0
+        },
+        if baked.bbox_max[2] - baked.bbox_min[2] > 1e-5 {
+            1.0 / (baked.bbox_max[2] - baked.bbox_min[2])
+        } else {
+            0.0
+        },
+    ];
+    let inv_wm1 = 1.0 / (w.saturating_sub(1)).max(1) as f32;
+    let inv_hm1 = 1.0 / (h.saturating_sub(1)).max(1) as f32;
+    let w_usize = w as usize;
+
+    let mut sum_ao = 0.0f64;
+    let mut sum_r = 0.0f64;
+    let mut sum_m = 0.0f64;
+    let mut wear_px = 0usize;
+    let mut cov_px = 0usize;
+
+    for idx in 0..total {
+        let p = baked.position[idx];
+        let n = baked.normal[idx];
+        let t4 = baked.tangent[idx];
+        let t = [t4[0], t4[1], t4[2]];
+        let handed = t4[3];
+        let b = [
+            (n[1] * t[2] - n[2] * t[1]) * handed,
+            (n[2] * t[0] - n[0] * t[2]) * handed,
+            (n[0] * t[1] - n[1] * t[0]) * handed,
+        ];
+
+        let ao_val = baked.ao[idx];
+        let wear_val = baked.edge_wear[idx];
+        let cav_val = baked.cavity[idx];
+
+        let u = (idx % w_usize) as f32 * inv_wm1;
+        let v = (idx / w_usize) as f32 * inv_hm1;
+
+        let base_ctx = EvalCtx {
+            pos: p,
+            q: [p[0] * inv_diag, p[1] * inv_diag, p[2] * inv_diag],
+            bbox_pos: [
+                if inv_bbox_ext[0] > 0.0 {
+                    (p[0] - bbox_min[0]) * inv_bbox_ext[0]
+                } else {
+                    0.5
+                },
+                if inv_bbox_ext[1] > 0.0 {
+                    (p[1] - bbox_min[1]) * inv_bbox_ext[1]
+                } else {
+                    0.5
+                },
+                if inv_bbox_ext[2] > 0.0 {
+                    (p[2] - bbox_min[2]) * inv_bbox_ext[2]
+                } else {
+                    0.5
+                },
+            ],
+            normal: n,
+            ao: ao_val,
+            edge_wear: wear_val,
+            cavity: cav_val,
+            u,
+            v,
+            inv_diag,
+            seed,
+        };
+
+        let s = shader.eval(&base_ctx);
+
+        let p_tp = [p[0] + t[0] * eps, p[1] + t[1] * eps, p[2] + t[2] * eps];
+        let p_tm = [p[0] - t[0] * eps, p[1] - t[1] * eps, p[2] - t[2] * eps];
+        let p_bp = [p[0] + b[0] * eps, p[1] + b[1] * eps, p[2] + b[2] * eps];
+        let p_bm = [p[0] - b[0] * eps, p[1] - b[1] * eps, p[2] - b[2] * eps];
+
+        let h_tp = shader.eval_height(&base_ctx.with_offset_pos(p_tp, bbox_min, inv_bbox_ext));
+        let h_tm = shader.eval_height(&base_ctx.with_offset_pos(p_tm, bbox_min, inv_bbox_ext));
+        let h_bp = shader.eval_height(&base_ctx.with_offset_pos(p_bp, bbox_min, inv_bbox_ext));
+        let h_bm = shader.eval_height(&base_ctx.with_offset_pos(p_bm, bbox_min, inv_bbox_ext));
+
+        let dh_dt = (h_tp - h_tm) * norm_gain;
+        let dh_db = (h_bp - h_bm) * norm_gain;
+        let n_ts = normalize3([-dh_dt, -dh_db, 1.0]);
+
+        let final_r = s.roughness.clamp(0.04, 1.0);
+        let final_m = s.metallic.clamp(0.0, 1.0);
+        let final_ao = ao_val.clamp(0.0, 1.0);
+
+        let o = idx * 3;
+        albedo_rgb[o] = to_u8(s.albedo[0]);
+        albedo_rgb[o + 1] = to_u8(s.albedo[1]);
+        albedo_rgb[o + 2] = to_u8(s.albedo[2]);
+
+        orm_rgb[o] = to_u8(final_ao);
+        orm_rgb[o + 1] = to_u8(final_r);
+        orm_rgb[o + 2] = to_u8(final_m);
+
+        normal_rgb[o] = to_u8(n_ts[0] * 0.5 + 0.5);
+        normal_rgb[o + 1] = to_u8(n_ts[1] * 0.5 + 0.5);
+        normal_rgb[o + 2] = to_u8(n_ts[2] * 0.5 + 0.5);
+
+        if baked.coverage[idx] {
+            cov_px += 1;
+            sum_ao += final_ao as f64;
+            sum_r += final_r as f64;
+            sum_m += final_m as f64;
+            if wear_val > 0.25 {
+                wear_px += 1;
+            }
+        }
+    }
+
+    let denom = cov_px.max(1) as f64;
+    GeneratedTextures {
+        width: w,
+        height: h,
+        albedo_rgb,
+        orm_rgb,
+        normal_rgb,
+        stats: TextureStats {
+            resolution: w,
+            uv_coverage: baked.uv_coverage_ratio,
+            mean_ao: (sum_ao / denom) as f32,
+            mean_roughness: (sum_r / denom) as f32,
+            mean_metallic: (sum_m / denom) as f32,
+            edge_wear_fraction: wear_px as f32 / (cov_px.max(1) as f32),
+        },
+    }
 }
 
 /// Evaluate a procedural 3D PBR material across every texel of `baked`.
@@ -262,7 +424,7 @@ pub fn generate_pbr_textures(baked: &BakedMaps, spec: &PbrMaterialSpec) -> Gener
         let cav_val = baked.cavity[idx];
         let hz = baked.height_z[idx];
 
-        let s = eval_surface(p, n, ao_val, wear_val, cav_val, hz, inv_diag, spec);
+        let s = eval_preset_surface(p, n, ao_val, wear_val, cav_val, hz, inv_diag, spec);
 
         // Compute tangent-space normal perturbation by central finite differences along T and B
         let p_tp = [p[0] + t[0] * eps, p[1] + t[1] * eps, p[2] + t[2] * eps];
@@ -270,10 +432,10 @@ pub fn generate_pbr_textures(baked: &BakedMaps, spec: &PbrMaterialSpec) -> Gener
         let p_bp = [p[0] + b[0] * eps, p[1] + b[1] * eps, p[2] + b[2] * eps];
         let p_bm = [p[0] - b[0] * eps, p[1] - b[1] * eps, p[2] - b[2] * eps];
 
-        let h_tp = eval_surface(p_tp, n, ao_val, wear_val, cav_val, hz, inv_diag, spec).height;
-        let h_tm = eval_surface(p_tm, n, ao_val, wear_val, cav_val, hz, inv_diag, spec).height;
-        let h_bp = eval_surface(p_bp, n, ao_val, wear_val, cav_val, hz, inv_diag, spec).height;
-        let h_bm = eval_surface(p_bm, n, ao_val, wear_val, cav_val, hz, inv_diag, spec).height;
+        let h_tp = eval_preset_surface(p_tp, n, ao_val, wear_val, cav_val, hz, inv_diag, spec).height;
+        let h_tm = eval_preset_surface(p_tm, n, ao_val, wear_val, cav_val, hz, inv_diag, spec).height;
+        let h_bp = eval_preset_surface(p_bp, n, ao_val, wear_val, cav_val, hz, inv_diag, spec).height;
+        let h_bm = eval_preset_surface(p_bm, n, ao_val, wear_val, cav_val, hz, inv_diag, spec).height;
 
         let dh_dt = (h_tp - h_tm) * norm_gain;
         let dh_db = (h_bp - h_bm) * norm_gain;
@@ -327,7 +489,7 @@ pub fn generate_pbr_textures(baked: &BakedMaps, spec: &PbrMaterialSpec) -> Gener
 }
 
 #[expect(clippy::too_many_arguments, reason = "hot per-texel surface evaluator takes unpacked baked geometry scalars directly")]
-fn eval_surface(
+pub(crate) fn eval_preset_surface(
     pos: [f32; 3],
     normal: [f32; 3],
     ao: f32,
@@ -587,18 +749,18 @@ fn eval_surface(
 }
 
 #[inline]
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
 #[inline]
-fn mix_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(crate) fn mix_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
 }
 
 #[inline]
-fn scale_rgb(c: [f32; 3], s: f32) -> [f32; 3] {
+pub(crate) fn scale_rgb(c: [f32; 3], s: f32) -> [f32; 3] {
     [
         (c[0] * s).clamp(0.0, 1.0),
         (c[1] * s).clamp(0.0, 1.0),
