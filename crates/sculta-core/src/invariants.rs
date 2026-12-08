@@ -665,8 +665,9 @@ pub fn lint_part_invariants(
     }
     let is_pure_text = inv.faces > 0 && inv.tags.get("text").copied() == Some(inv.faces);
     if inv.components > 1 && !is_pure_text {
+        let is_text = inv.tags.contains_key("text");
         out.push(LintFinding {
-            severity: LintSeverity::Warn,
+            severity: if is_text { LintSeverity::Info } else { LintSeverity::Warn },
             code: "FLOATING_SHELL".into(),
             part: name.into(),
             message: format!(
