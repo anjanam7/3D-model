@@ -74,88 +74,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forma-cad"
-version = "0.1.0"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror",
-]
-
-[[package]]
-name = "forma-cli"
-version = "0.4.6"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde_json",
-]
-
-[[package]]
-name = "forma-core"
-version = "0.4.6"
-dependencies = [
- "image-webp",
- "jpeg-encoder",
- "png",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror",
- "webp",
- "zune-core",
- "zune-jpeg",
-]
-
-[[package]]
-name = "forma-lang"
-version = "0.4.6"
-dependencies = [
- "forma-core",
-]
-
-[[package]]
-name = "forma-mcp"
-version = "0.4.6"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde_json",
-]
-
-[[package]]
-name = "forma-print"
-version = "0.4.2"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "forma-server"
-version = "0.4.6"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde_json",
-]
-
-[[package]]
-name = "forma-wasm"
-version = "0.4.6"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde_json",
-]
-
-[[package]]
 name = "getrandom"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -288,6 +206,88 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
+name = "sculta-cad"
+version = "0.1.0"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
+name = "sculta-cli"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde_json",
+]
+
+[[package]]
+name = "sculta-core"
+version = "0.4.6"
+dependencies = [
+ "image-webp",
+ "jpeg-encoder",
+ "png",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
+ "webp",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "sculta-lang"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+]
+
+[[package]]
+name = "sculta-mcp"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde_json",
+]
+
+[[package]]
+name = "sculta-print"
+version = "0.4.2"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "sculta-server"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde_json",
+]
+
+[[package]]
+name = "sculta-wasm"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde_json",
+]
 
 [[package]]
 name = "serde"
