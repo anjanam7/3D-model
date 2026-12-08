@@ -25,6 +25,8 @@ The compiler skips reduction for small meshes. Lightmap charts use a four-texel 
 - **USDA** uses right-handed Z-up centimetres. Enable Interpret LODs in the USD Stage importer. Each LOD variant contains a mesh named after the variant. Separate guide meshes use OpenUSD Physics schemas for collision.
 - **Verification** covers the formats produced by this exporter. Pass `--profile` for profile-specific gates. Use `--no-collision` when verifying an asset exported without collision and `--strict` to make studio budget warnings fail verification. The kit manifest lists the output paths relative to the manifest, SHA-256 hashes, physical extents, pivot mode, material slots and LODs.
 
+To assemble split GLB LODs, import each file as a Static Mesh. Match each lower LOD's material slots by name and assign the corresponding LOD0 material objects before calling `StaticMeshEditorSubsystem.set_lod_from_static_mesh` with slot reuse enabled. Unreal matches material objects by identity, so separately imported copies can create duplicate slots.
+
 GLB retains authored emission, transmission, IOR, and two-sided material flags. USDA supplies emission and IOR through `UsdPreviewSurface` and approximates transmission as `alpha × (1 − transmission)`. The material also stores the authored alpha and transmission as custom attributes. USDA sidedness applies to the entire LOD mesh when any of its material slots requests two-sided rendering.
 
 ## Tests
